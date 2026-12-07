@@ -33,6 +33,8 @@ ChronoSync helps individuals and teams stay productive by providing a unified pl
 - ⚡ Async background job processing with Redis + BullMQ
 - 🏗️ Scalable event-driven architecture
 
+> **Active application database:** PostgreSQL via Prisma. MongoDB/Mongoose model files remain in the repository for rollback and read-only data transfer; the API server and BullMQ worker no longer connect to MongoDB. The PostgreSQL migration must be applied and the one-time transfer run before using existing MongoDB data.
+
 ---
 
 ## System Architecture
@@ -65,30 +67,27 @@ ChronoSync uses a **distributed microservices-ready architecture** with decouple
         │  │ • scheduleScoring.js         │           │
         │  │ • notificationScheduler.js   │           │
         │  │ • notificationService.js     │           │
-        │  │ • badgeManager.js            │           │
-        │  │ • productivityManager.js     │           │
-        │  │ • analyticsManager.js        │           │
-        │  │ • statsManager.js            │           │
+        │  │ • prismaEngagement.js        │           │
+        │  │ • notificationScheduler.js   │           │
         │  └──────────────┬───────────────┘           │
         │                 │                           │
         └─────────────────┼─────────────────────────┘
             ┌─────────────┼───────────────────────────────────┐
             │             │                                   │
     ┌───────▼────────┐ ┌──▼────────────────────┐  ┌─────────▼──────────┐
-    │    MongoDB     │ │ Redis + BullMQ        │  │ Google Gemini API  │
-    │  (Mongoose)    │ │                       │  │ (gemini-2.5-flash) │
+    │  PostgreSQL   │ │ Redis + BullMQ        │  │ Google Gemini API  │
+    │   (Prisma)    │ │                       │  │ (gemini-2.5-flash) │
     │                │ │ ┌──────────────────┐ │  │                    │
-    │ 10 Models:     │ │ │ Queue: "schedule"│ │  │ AI Recommendations │
-    │ • User         │ │ │                  │ │  │ & Scheduling       │
-    │ • Task         │ │ │ Retry Policy:    │ │  │                    │
-    │ • Note         │ │ │ • 3 attempts     │ │  │ Rate Limit: 15 rpm │
-    │ • Chat         │ │ │ • Exponential    │ │  │                    │
-    │ • Badge        │ │ │   backoff        │ │  └────────────────────┘
-    │ • UserStats    │ │ │                  │ │
-    │ • CompletionTime
-    │ • etc.         │ │ └──────────────────┘ │  ┌──────────────────┐
-    └────────────────┘ │                       │  │   Email Service  │
-                       │ ┌──────────────────┐ │  │  (Nodemailer)    │
+    │ Relational     │ │ │ Queue: "schedule"│ │  │ AI Recommendations │
+    │ models + FKs   │ │ │ Retry Policy:    │ │  │ & Scheduling       │
+    │ via Prisma     │ │ │ • 3 attempts     │ │  │                    │
+    │                │ │ │ • Exponential    │ │  │ Rate Limit: 15 rpm │
+    │                │ │ │   backoff        │ │  └────────────────────┘
+    │                │ │ │                  │ │
+    │                │ │ └──────────────────┘ │  ┌──────────────────┐
+    │                │ │                       │  │   Email Service  │
+    └────────────────┘ │                       │  │  (Nodemailer)    │
+                       │ ┌──────────────────┐ │  │                  │
                        │ │ Worker Process   │ │  │                  │
                        │ │ scheduleWorker.js│ │  │ Template Driven  │
                        │ │                  │ │  └──────────────────┘
@@ -107,7 +106,7 @@ ChronoSync uses a **distributed microservices-ready architecture** with decouple
    - React client authenticates via Clerk and sends API requests
    - Express middleware verifies Clerk token
    - Route handlers process CRUD operations and business logic
-   - Results persisted to MongoDB via Mongoose
+   - Results persisted to PostgreSQL via Prisma
    - Immediate response returned to client
 
 2. **Asynchronous Jobs (BullMQ):**
@@ -115,7 +114,7 @@ ChronoSync uses a **distributed microservices-ready architecture** with decouple
    - Response with `jobId` sent immediately to client
    - Standalone Worker process polls queue
    - Worker processes job (e.g., AI scheduling, email)
-   - Result stored in MongoDB (e.g., `ScheduleJob` model)
+   - Result stored in PostgreSQL (e.g., `ScheduleJob` model)
    - Client polls GET endpoint to check job status
    - UI updates when job completes
 
@@ -133,7 +132,7 @@ ChronoSync uses a **distributed microservices-ready architecture** with decouple
 - Handles REST API requests
 - Initializes BullMQ queue and worker
 - Configures CORS for local dev and production
-- Sets up MongoDB and Redis connections
+- Connects to PostgreSQL through Prisma and starts Redis/BullMQ services
 
 ### 2. **BullMQ Queue System** (`queues/scheduleQueue.js`)
 - Single Redis-backed queue named `"schedule"`
@@ -148,9 +147,9 @@ ChronoSync uses a **distributed microservices-ready architecture** with decouple
 - Runs independently: `node workers/scheduleWorker.js` (prod) or `nodemon workers/scheduleWorker.js` (dev)
 - Responsibilities:
   - Fetch job payload (userId, taskIds, prompt)
-  - Load task docs from MongoDB
+  - Load task records from PostgreSQL
   - Call Gemini AI for scheduling recommendations
-  - Store results in `ScheduleJob` collection
+  - Store results in the `ScheduleJob` table
   - Handle retries and errors gracefully
 
 ### 4. **API Routes** (`routes/`)
@@ -165,29 +164,19 @@ ChronoSync uses a **distributed microservices-ready architecture** with decouple
 - **`scheduleScoring.js`** — Task priority scoring (urgency + effort)
 - **`notificationScheduler.js`** — node-cron scheduler for background jobs
 - **`notificationService.js`** — Email template rendering & delivery
-- **`badgeManager.js`** — Badge progression & milestone checks
-- **`productivityManager.js`** — Productivity score calculations
-- **`analyticsManager.js`** — Completion tracking, streak logic
-- **`statsManager.js`** — User statistics aggregation
+- **`prismaEngagement.js`** — Transaction-aware stats, badges, streaks, and SQL-backed analytics
 - **`emailTemplates.js`** — HTML email templates
 
-### 6. **Data Models** (`models/`)
-- **`User.js`** — User profile with Clerk integration
-- **`Task.js`** — Task records with priority, due date, category, status
-- **`NoteForm.js`** — Rich text notes with pin/archive/trash/reminder
-- **`Chat.js`** — Chat message history
-- **`ScheduleJob.js`** — Async job records (Gemini recommendations)
-- **`Badge.js`** — Badge achievements & milestones
-- **`CompletionStreak.js`** — Daily completion streaks
-- **`CompletionTime.js`** — Task completion timestamps
-- **`ProductivityScore.js`** — Productivity metrics
-- **`UserStats.js`** — Aggregated user statistics
+### 6. **Persistence** (`prisma/`)
+- **`schema.prisma`** — PostgreSQL tables, foreign keys, unique constraints, and query-pattern indexes
+- **`migrations/`** — Checked-in Prisma SQL migrations
+- **`models/`** — Retained legacy Mongoose models; not loaded by the active API/worker
 
 ### 7. **Middleware** (`middleware/`)
 - **`clerkAuth.js`** — Clerk authentication & token verification
 
 ### 8. **Configuration** (`config/`)
-- **`db.js`** — MongoDB Mongoose connection
+- **`prisma.js`** — PostgreSQL Prisma client
 - **`redis.js`** — Redis connection for BullMQ (supports local, Upstash, Redis Cloud)
 
 ---
@@ -212,7 +201,8 @@ ChronoSync uses a **distributed microservices-ready architecture** with decouple
 | Technology | Purpose |
 |---|---|
 | Node.js + Express v4 | REST API server & routing |
-| Mongoose v7 | MongoDB schema & ODM |
+| Prisma v6 | PostgreSQL ORM, relational schema, and migrations |
+| PostgreSQL 16 | Application relational database |
 | BullMQ v6 | Redis-backed job queue (RabbitMQ alternative) |
 | ioredis v6 | Redis client for BullMQ |
 | @google/generative-ai | Gemini AI API integration |
@@ -227,7 +217,7 @@ ChronoSync uses a **distributed microservices-ready architecture** with decouple
 ### Infrastructure
 | Technology | Purpose |
 |---|---|
-| MongoDB | NoSQL database (Atlas or self-hosted) |
+| PostgreSQL | Relational application database |
 | Redis | In-memory cache & BullMQ message broker |
 | Clerk | Identity & access management (IAM) |
 | Google Gemini API | AI model for recommendations |
@@ -279,65 +269,11 @@ ChronoSync uses a **distributed microservices-ready architecture** with decouple
 
 ---
 
-## Database Optimization
+## Database & Benchmarking
 
-ChronoSync leverages **MongoDB indexing strategies** to achieve significant performance improvements across all task queries.
+The active API and BullMQ worker use **PostgreSQL through Prisma**. The Prisma schema defines owner foreign keys, deletion behavior, uniqueness constraints, and indexes for the application query patterns. MongoDB/Mongoose code remains available for rollback and the one-time read-only import.
 
-### MongoDB Index Strategy
-
-We implemented 5 strategic compound and single-field indexes on the Task collection to optimize the most common query patterns:
-
-**Indexes Implemented:**
-
-1. **`{ user: 1, dueDate: 1 }`** — Task listing queries
-   - Optimizes: Fetching all tasks for a user sorted by due date
-   - Use case: Main task dashboard view
-
-2. **`{ user: 1, dueDate: 1, completed: 1 }`** — Overdue/upcoming task filtering
-   - Optimizes: Finding tasks due today, overdue tasks, and upcoming tasks
-   - Use case: Notification scheduler, task filtering
-
-3. **`{ user: 1, completed: 1, completedAt: 1 }`** — Analytics and completion queries
-   - Optimizes: Fetching completed tasks for productivity calculations
-   - Use case: Analytics dashboard, completion streaks, badge calculations
-
-4. **`{ user: 1, completed: 1, createdAt: -1 }`** — Week-over-week and time-series analysis
-   - Optimizes: Queries on task creation date ranges
-   - Use case: Weekly productivity trends, historical data aggregation
-
-5. **`{ user: 1 }`** — Baseline user filtering
-   - Optimizes: All user-based queries as the primary filter
-   - Use case: Universal fallback index for any user-scoped query
-
-### Query Pattern Optimization
-
-All major query patterns in ChronoSync now use **Index Scan (IXSCAN)** instead of full collection scans:
-
-- ✅ Get all tasks for user
-- ✅ Find overdue tasks
-- ✅ Find upcoming tasks (next 7 days)
-- ✅ Retrieve completed tasks for analytics
-- ✅ Count pending/incomplete tasks
-- ✅ Week-over-week productivity analysis
-
-### Performance Improvements
-
-| Metric | Before | After | Improvement |
-|--------|--------|-------|------------|
-| **Query Latency** | 107ms | 47ms | **56.1% faster** |
-| **Documents Scanned** | 100,000 | 20,000 | **80% reduction** |
-| **Execution Stage** | COLLSCAN | IXSCAN | **Index utilization** |
-| **Performance Speedup** | — | — | **2.28x faster** |
-
-These measurements are based on a production-realistic dataset of 100,000 tasks with 20,000 user-specific tasks.
-
-### Annual Business Impact
-
-At 1,000 queries per day (typical production load):
-- ⏱️ **6.1 hours saved per year**
-- 📊 **80 million document scans avoided per year**
-- 💪 **Significantly reduced CPU and memory usage**
-- 🚀 **Improved application responsiveness**
+The repository also contains isolated MongoDB/PostgreSQL benchmark databases and a deterministic 100K-task dataset. Historical claims of a 107ms-to-47ms application improvement are not supported as a comparable end-to-end result: benchmark timings varied, and the PostgreSQL index trials did not demonstrate a reliable application-latency improvement. See [`server/benchmarks/postgres-investigation.md`](server/benchmarks/postgres-investigation.md) for the recorded query plans and measurements. Do not interpret database execution time as end-to-end API latency.
 
 ---
 
@@ -345,7 +281,8 @@ At 1,000 queries per day (typical production load):
 
 ### Prerequisites
 - Node.js ≥ 18
-- MongoDB (local instance or MongoDB Atlas connection string)
+- Docker Desktop for the isolated local PostgreSQL service
+- Redis (local or managed) for BullMQ
 - [Clerk](https://clerk.com) account (publishable key + secret key)
 - [Google AI Studio](https://aistudio.google.com) API key (Gemini)
 - SMTP email credentials (e.g., Gmail App Password)
@@ -364,14 +301,16 @@ cd server
 npm install
 ```
 
-Create `server/.env`:
+Create `server/.env` with application credentials. `MONGO_URI` is optional and is used only by the one-time read-only import:
 
 ```env
 PORT=5000
-MONGO_URI=mongodb://localhost:27017/chronosyncDB
 
 # Clerk
 CLERK_SECRET_KEY=sk_test_your_clerk_secret_key
+
+# Redis
+REDIS_URL=redis://localhost:6379
 
 # Google Gemini AI
 GEMINI_API_KEY=your_gemini_api_key
@@ -382,6 +321,18 @@ EMAIL_PORT=587
 EMAIL_USER=your_email@gmail.com
 EMAIL_PASS=your_app_password
 ```
+
+Configure PostgreSQL and apply the checked-in migration:
+
+```powershell
+Copy-Item .env.postgres.example .env.postgres
+Copy-Item benchmarks\.env.benchmark.example benchmarks\.env.benchmark
+docker compose --env-file benchmarks\.env.benchmark -f benchmarks\docker-compose.yml up -d postgres-benchmark
+docker compose --env-file benchmarks\.env.benchmark -f benchmarks\docker-compose.yml exec postgres-benchmark createdb -U chrono_benchmark -d chronosync_benchmark chronosync_app
+npm run db:migrate:deploy
+```
+
+The application database, `chronosync_app`, is separate from `chronosync_benchmark`. To transfer existing records, add the existing MongoDB connection string to `server/.env` as `MONGO_URI` and run `npm run db:transfer:mongo`. The transfer reads MongoDB only and can be safely rerun. Start the server after the database migration and any desired transfer succeed.
 
 ### 3. Set up the client
 
@@ -427,28 +378,9 @@ docker run -d -p 6379:6379 redis:latest
 redis-server
 ```
 
-**Option B: Docker Compose (Recommended for Dev)**
-```yaml
-# In the project root, create docker-compose.yml
-version: '3.8'
-services:
-  redis:
-    image: redis:latest
-    ports:
-      - "6379:6379"
-  
-  mongodb:
-    image: mongo:latest
-    environment:
-      MONGO_INITDB_DATABASE: chronosyncDB
-    ports:
-      - "27017:27017"
-```
+**Option B: Docker Compose**
 
-Then run:
-```bash
-docker-compose up -d
-```
+The repository's `server/benchmarks/docker-compose.yml` runs isolated MongoDB and PostgreSQL benchmark services. Start only the PostgreSQL service for the application; Redis can be run separately with the command above.
 
 **Option C: Cloud Redis (Production)**
 - [Redis Cloud](https://redis.com/cloud/) (managed service)
@@ -460,11 +392,11 @@ Update `.env`:
 REDIS_URL=redis://:your_password@your_host:your_port
 ```
 
-### 6. Run the Worker Process
+### 6. Run the Worker Process (optional)
 
-The BullMQ worker is a separate Node.js process that consumes jobs from the Redis queue.
+The API starts the BullMQ worker in-process by default. Run it separately only when you have configured the API not to start its worker.
 
-**In a third terminal (with server running):**
+**Optional standalone worker:**
 
 ```bash
 cd server
@@ -481,34 +413,11 @@ The worker will display:
 Worker started, listening for jobs on "schedule" queue...
 ```
 
-> **Important:** The worker is a separate process. You need 3 terminals running:
-> - Terminal 1: `cd server && npm run dev` (Express API server)
-> - Terminal 2: `cd client && npm run dev` (React frontend)
-> - Terminal 3: `cd server && npm run dev:worker` (BullMQ worker)
+> The API starts the worker in-process; only run a separate worker when the API worker is intentionally disabled.
 
 ### 7. Docker Deployment
 
-A `Dockerfile` is included in `server/`. For production:
-
-```bash
-docker build -t chronosync-server ./server
-docker run \
-  -p 5000:5000 \
-  -e MONGO_URI=your_mongo_uri \
-  -e CLERK_SECRET_KEY=your_clerk_key \
-  -e GEMINI_API_KEY=your_gemini_key \
-  -e REDIS_URL=your_redis_url \
-  chronosync-server
-```
-
-To run both the API and worker in separate containers:
-```bash
-# Start API server
-docker run -p 5000:5000 --env-file .env chronosync-server npm start
-
-# Start worker in a separate container
-docker run --env-file .env chronosync-server npm run worker
-```
+The current app database configuration intentionally accepts only the local Docker PostgreSQL target. Containerized or remote deployment is not supported by this migration; do not deploy the local `.env.postgres` settings. A separate deployment-specific database configuration and migration is required.
 
 ---
 
@@ -538,10 +447,10 @@ The AI scheduling service uses Google Gemini to intelligently prioritize tasks:
 
 3. **Async Processing (scheduleWorker.js):**
    - Worker receives job from Redis queue
-   - Fetches task documents from MongoDB
+   - Fetches task records from PostgreSQL
    - Sends task list + prompt to Gemini API
    - Handles rate limiting (15 req/min) with exponential backoff
-   - Stores recommendation in `ScheduleJob` collection
+   - Stores recommendation in the `ScheduleJob` table
 
 4. **Status Polling (aiRoutes.js):**
    ```javascript
@@ -571,7 +480,7 @@ Implements progressive badge milestones:
 - **Streak Track:**
   - Streak Starter (3 days) → Streak Champion (7 days) → Streak Titan (30 days)
 
-Badges are awarded automatically when thresholds are reached. Metadata stored in `Badge` collection.
+Badges are awarded automatically when thresholds are reached. Metadata is stored in the `Badge` table.
 
 ### Productivity Scoring
 
@@ -599,22 +508,23 @@ Tracks:
 
 ## Database Models
 
-ChronoSync uses Mongoose for schema validation and MongoDB for persistence. Here's the complete data model:
+The active application schema is defined in `server/prisma/schema.prisma`. User-owned records reference a Clerk user ID with foreign keys and cascade deletion; chats own ordered message rows, while completion-time task references are set null when a task is deleted.
 
-### Core Models
+### PostgreSQL Models
 
 | Model | Purpose | Key Fields |
 |-------|---------|-----------|
-| **User** | User profile & authentication | userId (Clerk), email, name, avatar |
-| **Task** | Task records | title, description, priority, category, dueDate, status, completedAt, estimatedTime |
-| **NoteForm** | Rich text notes | title, content, pinned, archived, trashed, reminders, tags |
-| **Chat** | Chat history | userId, role (user/assistant), content, timestamp |
-| **ScheduleJob** | Async AI job results | userId, taskIds, prompt, status, result, error, createdAt |
-| **Badge** | Achievement tracking | userId, type (task/streak), level, unlockedAt |
-| **CompletionStreak** | Daily streaks | userId, currentStreak, maxStreak, lastCompletionDate |
-| **CompletionTime** | Task timestamps | userId, taskId, completedAt |
-| **ProductivityScore** | Productivity metrics | userId, score, date, factors |
-| **UserStats** | Aggregated stats | userId, totalTasks, completedTasks, totalNotes, etc. |
+| **User** | Clerk identity and owner row | Clerk subject ID, email, name |
+| **Task** | Task records | title, priority, category, due date, completion |
+| **Note** | Notes and reminders | content, pin/archive/trash flags, reminder |
+| **Chat / ChatMessage** | Chat history with normalized messages | chat owner, ordered message type/content |
+| **ScheduleJob** | Async AI job state | BullMQ ID, owner, status, response |
+| **Badge** | Achievement progress | task/streak badge JSON, earned milestones |
+| **CompletionStreak** | Daily streaks | current/longest streak, completed dates |
+| **CompletionTime** | Task completion durations | owner, optional task FK, completion hours |
+| **ProductivityScore** | Weekly productivity | owner, week, per-day score JSON |
+| **UserStats** | Historical aggregate data | assignment/completion totals, daily and category JSON |
+| **LegacyAccount** | Existing password-based Mongo accounts | imported separately from Clerk identities |
 
 ### Relationship Flow
 
@@ -630,28 +540,27 @@ User (1) ──┬──→ (N) Task
            └──→ (1) UserStats
 ```
 
-### Sample Query Examples
+### Prisma Query Examples
 
 **Get user's pending tasks with latest updates:**
 ```javascript
-Task.find({ 
-  user: userId, 
-  completed: false 
-}).sort({ dueDate: 1 }).limit(20);
+prisma.task.findMany({
+  where: { user: userId, completed: false },
+  orderBy: { dueDate: 'asc' },
+  take: 20
+});
 ```
 
 **Find completed tasks for analytics:**
 ```javascript
-Task.find({
-  user: userId,
-  completed: true,
-  completedAt: { $gte: lastWeek, $lte: now }
-}).sort({ completedAt: -1 });
+prisma.task.count({
+  where: { user: userId, completed: true, completedAt: { gte: lastWeek, lte: now } }
+});
 ```
 
 **Get user's achievement badges:**
 ```javascript
-Badge.find({ userId }).sort({ unlockedAt: -1 });
+prisma.badge.findUnique({ where: { user: userId } });
 ```
 
 ---
@@ -695,13 +604,15 @@ Badge.find({ userId }).sort({ unlockedAt: -1 });
 
 ### Server (`.env` in `server/` folder)
 
+Set the local PostgreSQL target separately in `server/.env.postgres` using `server/.env.postgres.example`. The runtime validates that this URL points only to `127.0.0.1:5433/chronosync_app`.
+
 ```env
 # Server
 PORT=5000
 NODE_ENV=development
 
-# Database
-MONGO_URI=mongodb://localhost:27017/chronosyncDB
+# Optional read-only MongoDB source for the one-time transfer script
+# MONGO_URI=mongodb://localhost:27017/chronosyncDB
 
 # Authentication
 CLERK_SECRET_KEY=sk_test_xxxx
@@ -736,110 +647,9 @@ VITE_API_BASE_URL=http://localhost:5000/api
 
 ## Performance & Testing
 
-### Scale Testing Results
+The automated server tests cover the benchmark workload contract, scheduling score behavior, API ID serialization, and Prisma engagement updates. Run `npm test` from `server/`.
 
-We conducted comprehensive scale testing across multiple dataset sizes to verify that indexes remain effective as data grows. All measurements were taken using MongoDB's native `explain('executionStats')` method.
-
-#### Test 1: Get All Tasks for User (Sorted by Due Date)
-
-**Query:** `Task.find({ user: userId }).sort({ dueDate: 1 })`
-
-| Dataset | Execution Time | Documents Scanned | Execution Stage | Status |
-|---------|----------------|-------------------|-----------------|--------|
-| 5K tasks | 3ms | 1,000 | IXSCAN ✅ | Optimized |
-| 10K tasks | 6ms | 2,000 | IXSCAN ✅ | Optimized |
-| 50K tasks | 22ms | 10,000 | IXSCAN ✅ | Optimized |
-| 100K tasks | 47ms | 20,000 | IXSCAN ✅ | Optimized |
-
-**Key Finding:** Linear scaling maintained across all dataset sizes with consistent IXSCAN usage.
-
-#### Test 2: Find Overdue Tasks
-
-**Query:** `Task.find({ user: userId, dueDate: { $lte: today }, completed: false })`
-
-| Dataset | Execution Time | Documents Scanned | Execution Stage | Status |
-|---------|----------------|-------------------|-----------------|--------|
-| 5K tasks | 3ms | 324 | IXSCAN ✅ | Optimized |
-| 10K tasks | 5ms | 709 | IXSCAN ✅ | Optimized |
-| 50K tasks | 14ms | 3,539 | IXSCAN ✅ | Optimized |
-| 100K tasks | 28ms | 6,906 | IXSCAN ✅ | Optimized |
-
-**Key Finding:** Subset queries show excellent index efficiency with significant CPU reduction.
-
-#### Test 3: Find Upcoming Tasks (Next 7 Days)
-
-**Query:** `Task.find({ user: userId, dueDate: { $gte: today, $lte: nextWeek }, completed: false })`
-
-| Dataset | Execution Time | Documents Scanned | Execution Stage | Status |
-|---------|----------------|-------------------|-----------------|--------|
-| 5K tasks | 3ms | 108 | IXSCAN ✅ | Optimized |
-| 10K tasks | 3ms | 196 | IXSCAN ✅ | Optimized |
-| 50K tasks | 21ms | 896 | IXSCAN ✅ | Optimized |
-| 100K tasks | 9ms | 1,943 | IXSCAN ✅ | Optimized |
-
-**Key Finding:** Most efficient query with smallest subset. Time growth decouples from data growth.
-
-#### Test 4: Find Completed Tasks
-
-**Query:** `Task.find({ user: userId, completed: true }).sort({ completedAt: -1 }).limit(50)`
-
-| Dataset | Execution Time | Documents Scanned | Execution Stage | Status |
-|---------|----------------|-------------------|-----------------|--------|
-| 5K tasks | 2ms | 304 | IXSCAN ✅ | Optimized |
-| 10K tasks | 3ms | 606 | IXSCAN ✅ | Optimized |
-| 50K tasks | 9ms | 3,006 | IXSCAN ✅ | Optimized |
-| 100K tasks | 16ms | 5,975 | IXSCAN ✅ | Optimized |
-
-**Key Finding:** Consistent performance with excellent index utilization across all scales.
-
-### Overall Performance Summary
-
-- **Total Queries Tested:** 4 production query patterns
-- **Optimization Rate:** 100% (all queries use IXSCAN)
-- **Average Query Time (100K dataset):** 25ms
-- **Largest Query Time (100K dataset):** 47ms
-- **Smallest Query Time (100K dataset):** 9ms
-
-### Before vs. After Comparison
-
-**Real-world scenario:** User with 20,000 tasks in a collection of 100,000 total tasks
-
-**Without Indexes (COLLSCAN):**
-- Documents examined: 100,000 (full collection)
-- Execution time: 107ms
-- CPU impact: High (full collection in memory)
-- ⚠️ Not suitable for production
-
-**With Indexes (IXSCAN):**
-- Documents examined: 20,000 (user's tasks only)
-- Execution time: 47ms
-- CPU impact: Low (only relevant documents)
-- ✅ Production-ready
-
-**Results:**
-- **56.1% faster** query execution
-- **80% reduction** in documents scanned
-- **2.28x performance speedup**
-
-### Testing Methodology
-
-All performance measurements use MongoDB's native `explain('executionStats')` to capture:
-- `executionTimeMillis` — Total query execution time
-- `totalDocsExamined` — Number of documents MongoDB inspected
-- `executionStages` — Whether the query used IXSCAN (good) or COLLSCAN (bad)
-- `totalKeysExamined` — Number of index entries evaluated
-
-**Reproducibility:** Performance testing scripts are available in:
-- `server/utils/measureIndexPerformance.js` — Initial performance metrics
-- `server/utils/beforeAfterIndexComparison.js` — Before/after proof
-- `server/utils/scalePerformanceTest.js` — Scale testing across dataset sizes
-
-### Documentation
-
-For detailed information on MongoDB optimization, refer to:
-- [`server/MONGODB_INDEXES_GUIDE.md`](server/MONGODB_INDEXES_GUIDE.md) — Complete implementation guide
-- [`server/BENCHMARK_REPORT.md`](server/BENCHMARK_REPORT.md) — Comprehensive performance analysis
-- [`server/IMPLEMENTATION_SUMMARY.md`](server/IMPLEMENTATION_SUMMARY.md) — Implementation details
+The database benchmark uses a deterministic shared dataset and isolated local databases. Historical MongoDB latency figures are not equivalent to PostgreSQL API latency and should not be presented as a verified end-to-end speedup. See [`server/benchmarks/postgres-investigation.md`](server/benchmarks/postgres-investigation.md) for before/after plans and measurements.
 
 ---
 
@@ -848,7 +658,7 @@ For detailed information on MongoDB optimization, refer to:
 🚀 **Hosted Application:** [ChronoSync](https://chronosync-1.onrender.com)  
 📱 **Frontend:** Deployed on Vercel  
 ⚙️ **Backend API:** Deployed on Render  
-🗄️ **Database:** MongoDB Atlas  
+🗄️ **Database:** The deployed demo may still use the previously deployed database configuration; the local application migration does not change production resources.
 📨 **Queue System:** Redis (Upstash for serverless)
 
 ---
@@ -879,8 +689,8 @@ For detailed information on MongoDB optimization, refer to:
         ┌────────────┴──────────┘
         │
     ┌───▼─────────────────────────┐
-    │   MongoDB Atlas Cluster      │
-    │ (Replica Set - 3 nodes)      │
+    │   PostgreSQL Database       │
+    │ (Remote deployment pending) │
     └──────────────────────────────┘
         ▲
         │
@@ -891,6 +701,8 @@ For detailed information on MongoDB optimization, refer to:
 ```
 
 ### Deployment Steps
+
+> **Deployment is not migrated by this local change.** The active server currently enforces the local `chronosync_app` target (`127.0.0.1:5433`). Do not deploy this configuration to Render or point it at production MongoDB; the production database has not been changed. A separate deployment-target migration and environment guard update is required before remote deployment.
 
 #### 1. Prepare Server for Render
 
@@ -957,14 +769,14 @@ services:
 **For 10,000+ Concurrent Users:**
 
 1. **Database Scaling:**
-   - Use MongoDB Atlas with replica sets
-   - Enable auto-scaling
-   - Set up read replicas for analytics queries
+   - Choose and provision a managed PostgreSQL service before enabling remote deployment
+   - Use connection pooling for application traffic
+   - Review query plans and indexes with representative data
 
 2. **API Server Scaling:**
    - Deploy multiple API instances behind load balancer
    - Each instance can handle ~100 concurrent connections
-   - Use connection pooling with MongoDB
+   - Use connection pooling with PostgreSQL
 
 3. **Worker Scaling:**
    - Deploy multiple worker processes
@@ -1016,13 +828,13 @@ rediss://default:password@host:port  # Upstash
 - Add request throttling in `workers/scheduleWorker.js`
 - Increase delay between retries (currently 600ms base)
 
-#### ❌ "MongoDB connection timeout"
+#### ❌ "PostgreSQL connection error"
 
 **Solution:**
-- Verify `MONGO_URI` is correct
-- Check MongoDB Atlas IP whitelist
-- Ensure network connectivity
-- Check connection string for authentication issues
+- Verify Docker Desktop is running and the PostgreSQL service is healthy
+- Ensure `server/.env.postgres` targets local `chronosync_app` on port 5433
+- Apply pending migrations with `npm run db:migrate:deploy`
+- For remote deployment, do not bypass the local-target guard; deployment support has not been implemented
 
 #### ❌ "Clerk authentication failing"
 
@@ -1055,13 +867,13 @@ rediss://default:password@host:port  # Upstash
 - RabbitMQ (more complex, requires separate broker)
 - node-cron only (can't scale to multiple processes)
 
-### Why Mongoose?
+### Why Prisma and PostgreSQL?
 
-1. **Schema Validation:** Enforces data integrity
-2. **Rich Querying:** Chainable query builder
-3. **Middleware Hooks:** Pre/post save hooks for business logic
-4. **Indexing:** Simple API for MongoDB indexes
-5. **Ecosystem:** Large community and plugins
+1. **Relational integrity:** Foreign keys and deletion behavior enforce ownership relationships
+2. **Type-safe queries:** Prisma generates a client from the schema
+3. **Transactions:** Related task, stats, productivity, streak, and badge updates commit together
+4. **Migrations:** Versioned SQL changes are committed and applied with Prisma Migrate
+5. **Analytics:** PostgreSQL aggregates, grouping, and raw SQL handle summary queries
 
 ### Why Google Gemini?
 
@@ -1087,10 +899,11 @@ ChronoSync/
 │
 ├── server/                          # Node.js Backend
 │   ├── config/                      # Configuration
-│   │   ├── db.js                    # MongoDB connection
+│   │   ├── prisma.js                # PostgreSQL Prisma client
 │   │   └── redis.js                 # Redis connection
 │   │
-│   ├── models/                      # Mongoose schemas (10 models)
+│   ├── prisma/                      # PostgreSQL schema and migrations
+│   ├── models/                      # Retained legacy Mongoose schemas
 │   │   ├── User.js
 │   │   ├── Task.js
 │   │   ├── NoteForm.js
@@ -1175,7 +988,7 @@ This project is licensed under the MIT License — see [LICENSE](LICENSE) file f
 
 - **Google Gemini AI** for intelligent scheduling recommendations
 - **Clerk** for secure authentication
-- **MongoDB & Mongoose** for robust data persistence
+- **Prisma & PostgreSQL** for relational data persistence
 - **BullMQ & Redis** for reliable async job processing
 - **React & Vite** for modern frontend tooling
 - **Express.js** for elegant backend framework
