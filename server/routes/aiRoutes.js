@@ -1,8 +1,7 @@
 import express from 'express';
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import mongoose from 'mongoose';
+import { prisma } from '../config/prisma.js';
 import { scheduleQueue } from '../queues/scheduleQueue.js';
-import ScheduleJob from '../models/ScheduleJob.js';
 import {
   calculateTaskScore,
   compareScoredTasks,
@@ -697,8 +696,8 @@ async function callGeminiWithRetry(apiKey, fullPrompt) {
  * Body:
  *   { prompt: string, taskIds: string[] }
  *
- * taskIds — an array of MongoDB Task._id strings for tasks this user wants
- *   scheduled. The worker fetches the authoritative task documents from MongoDB,
+ * taskIds — an array of task IDs for tasks this user wants scheduled.
+ *   The worker fetches the authoritative task documents from PostgreSQL,
  *   so we never bloat Redis with large task objects.
  *
  * Returns 202 { jobId } immediately; the long-running Gemini call happens in
@@ -712,12 +711,12 @@ router.post('/schedule', async (req, res) => {
     return res.status(400).json({ message: 'Prompt is required.' });
   }
 
-  // taskIds must be an array of valid Mongo ObjectId strings (or empty).
+  // IDs are opaque strings; PostgreSQL IDs include imported ObjectIds and CUIDs.
   const rawIds = Array.isArray(taskIds) ? taskIds : [];
-  const validIds = rawIds.filter(id => mongoose.isValidObjectId(id));
+  const validIds = rawIds.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 64);
 
   if (rawIds.length !== validIds.length) {
-    return res.status(400).json({ message: 'One or more taskIds are not valid ObjectIds.' });
+    return res.status(400).json({ message: 'One or more taskIds are invalid.' });
   }
 
   // conversationHistory — optional array of {type, content} objects (last N messages).
@@ -735,6 +734,19 @@ router.post('/schedule', async (req, res) => {
   if (!userId) {
     return res.status(401).json({ message: 'Unauthorised.' });
   }
+  const distinctIds = [...new Set(validIds)];
+  if (distinctIds.length) {
+    let ownedTasks;
+    try {
+      ownedTasks = await prisma.task.count({ where: { id: { in: distinctIds }, user: userId } });
+    } catch (error) {
+      console.error('[aiRoutes] Failed to validate scheduled task ownership:', error);
+      return res.status(500).json({ message: 'Unable to validate scheduled tasks.' });
+    }
+    if (ownedTasks !== distinctIds.length) {
+      return res.status(400).json({ message: 'One or more taskIds are unavailable.' });
+    }
+  }
 
   // ── Enqueue ──────────────────────────────────────────────────────────────────
   try {
@@ -749,14 +761,13 @@ router.post('/schedule', async (req, res) => {
       conversationHistory: sanitisedHistory,
     });
 
-    // Persist the job reference in MongoDB so the polling endpoint can look it
-    // up without touching Redis. Use upsert in case the worker already wrote
-    // the document first (it uses upsert:true on its own findOneAndUpdate).
-    await ScheduleJob.findOneAndUpdate(
-      { bullJobId: String(job.id) },
-      { $setOnInsert: { bullJobId: String(job.id), userId, prompt: prompt.trim(), status: 'pending' } },
-      { upsert: true },
-    );
+    // Persist the job reference in PostgreSQL so polling can verify ownership.
+    // Upsert handles the worker starting before this route finishes enqueueing.
+    await prisma.scheduleJob.upsert({
+      where: { bullJobId: String(job.id) },
+      create: { bullJobId: String(job.id), userId, prompt: prompt.trim(), status: 'pending' },
+      update: {}
+    });
 
     console.log(`[aiRoutes] Enqueued schedule job ${job.id} for user ${userId}`);
 
@@ -780,11 +791,22 @@ router.post('/schedule', async (req, res) => {
  */
 router.get('/schedule/:jobId', async (req, res) => {
   try {
+    const userId = req.user?.id;
+    const savedJob = await prisma.scheduleJob.findFirst({
+      where: { bullJobId: req.params.jobId, userId }
+    });
+    if (!savedJob) {
+      return res.status(404).json({ error: 'Job not found' });
+    }
+
     const job = await scheduleQueue.getJob(req.params.jobId);
 
     if (!job) {
-      return res.status(404).json({
-        error: 'Job not found',
+      return res.json({
+        jobId: savedJob.bullJobId,
+        status: savedJob.status,
+        result: savedJob.response ? { response: savedJob.response, source: savedJob.source, model: savedJob.model } : null,
+        error: savedJob.errorMessage
       });
     }
 

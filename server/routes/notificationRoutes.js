@@ -1,7 +1,6 @@
 import express from 'express';
 import { verifyToken } from '@clerk/backend';
-import Task from '../models/Task.js';
-import NoteForm from '../models/NoteForm.js';
+import { prisma } from '../config/prisma.js';
 import { 
   sendOverdueTaskNotification, 
   sendReminderNotification,
@@ -74,24 +73,17 @@ router.get('/test', verifyTokenMiddleware, async (req, res) => {
 // Manually trigger notification for a specific task
 router.post('/task/:taskId/send', verifyTokenMiddleware, async (req, res) => {
   try {
-    const task = await Task.findById(req.params.taskId);
+    const task = await prisma.task.findFirst({ where: { id: req.params.taskId, user: req.userId } });
     
     if (!task) {
       return res.status(404).json({ message: 'Task not found' });
-    }
-
-    // Verify the task belongs to the user
-    if (task.user !== req.userId) {
-      return res.status(403).json({ message: 'Unauthorized' });
     }
 
     const result = await sendOverdueTaskNotification(task);
     
     if (result.success) {
       // Update notification tracking
-      task.overdueNotificationSent = true;
-      task.lastNotificationSent = new Date();
-      await task.save();
+      await prisma.task.update({ where: { id: task.id }, data: { overdueNotificationSent: true, lastNotificationSent: new Date() } });
       
       res.json({ 
         success: true, 
@@ -118,15 +110,10 @@ router.post('/task/:taskId/send', verifyTokenMiddleware, async (req, res) => {
 // Manually trigger notification for a specific note reminder
 router.post('/note/:noteId/send', verifyTokenMiddleware, async (req, res) => {
   try {
-    const note = await NoteForm.findById(req.params.noteId);
+    const note = await prisma.note.findFirst({ where: { id: req.params.noteId, user: req.userId } });
     
     if (!note) {
       return res.status(404).json({ message: 'Note not found' });
-    }
-
-    // Verify the note belongs to the user
-    if (note.user !== req.userId) {
-      return res.status(403).json({ message: 'Unauthorized' });
     }
 
     if (!note.reminder) {
@@ -137,8 +124,7 @@ router.post('/note/:noteId/send', verifyTokenMiddleware, async (req, res) => {
     
     if (result.success) {
       // Update notification tracking
-      note.reminderNotificationSent = true;
-      await note.save();
+      await prisma.note.update({ where: { id: note.id }, data: { reminderNotificationSent: true } });
       
       res.json({ 
         success: true, 
@@ -168,28 +154,31 @@ router.get('/status', verifyTokenMiddleware, async (req, res) => {
     const now = new Date();
     
     // Get overdue tasks without notifications
-    const overdueTasksCount = await Task.countDocuments({
-      user: req.userId,
-      completed: false,
-      dueDate: { $lt: now },
-      overdueNotificationSent: false
+    const overdueTasksCount = await prisma.task.count({
+      where: {
+        user: req.userId,
+        completed: false,
+        dueDate: { lt: now },
+        overdueNotificationSent: false
+      }
     });
 
     // Get pending reminders
-    const pendingRemindersCount = await NoteForm.countDocuments({
-      user: req.userId,
-      reminder: { $ne: null, $lte: now },
-      reminderNotificationSent: false,
-      trashed: false
+    const pendingRemindersCount = await prisma.note.count({
+      where: {
+        user: req.userId,
+        reminder: { not: null, lte: now },
+        reminderNotificationSent: false,
+        trashed: false
+      }
     });
 
     // Get total notifications sent today
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
     
-    const notificationsSentToday = await Task.countDocuments({
-      user: req.userId,
-      lastNotificationSent: { $gte: todayStart }
+    const notificationsSentToday = await prisma.task.count({
+      where: { user: req.userId, lastNotificationSent: { gte: todayStart } }
     });
 
     res.json({
@@ -215,25 +204,16 @@ router.get('/status', verifyTokenMiddleware, async (req, res) => {
 router.post('/reset', verifyTokenMiddleware, async (req, res) => {
   try {
     // Reset task notifications
-    await Task.updateMany(
-      { user: req.userId },
-      { 
-        $set: { 
-          overdueNotificationSent: false,
-          lastNotificationSent: null
-        } 
-      }
-    );
+    await prisma.task.updateMany({
+      where: { user: req.userId },
+      data: { overdueNotificationSent: false, lastNotificationSent: null }
+    });
 
     // Reset note notifications
-    await NoteForm.updateMany(
-      { user: req.userId },
-      { 
-        $set: { 
-          reminderNotificationSent: false
-        } 
-      }
-    );
+    await prisma.note.updateMany({
+      where: { user: req.userId },
+      data: { reminderNotificationSent: false }
+    });
 
     res.json({ 
       success: true, 

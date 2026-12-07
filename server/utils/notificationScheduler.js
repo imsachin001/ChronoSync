@@ -1,6 +1,5 @@
 import cron from 'node-cron';
-import Task from '../models/Task.js';
-import NoteForm from '../models/NoteForm.js';
+import { prisma } from '../config/prisma.js';
 import { 
   sendOverdueTaskNotification, 
   sendReminderNotification,
@@ -17,11 +16,11 @@ export const scheduleOverdueTaskCheck = () => {
       const now = new Date();
       
       // Find tasks that are overdue and not completed, and notification hasn't been sent
-      const overdueTasks = await Task.find({
+      const overdueTasks = await prisma.task.findMany({ where: {
         completed: false,
-        dueDate: { $lt: now },
+        dueDate: { lt: now },
         overdueNotificationSent: false
-      });
+      } });
 
       console.log(`Found ${overdueTasks.length} overdue tasks without notifications`);
 
@@ -30,9 +29,10 @@ export const scheduleOverdueTaskCheck = () => {
         
         if (result.success || result.permanent) {
           // Do not retry notifications for deleted Clerk users.
-          task.overdueNotificationSent = true;
-          task.lastNotificationSent = now;
-          await task.save();
+          await prisma.task.update({
+            where: { id: task.id },
+            data: { overdueNotificationSent: true, lastNotificationSent: now }
+          });
           if (result.success) {
             console.log(`✅ Sent overdue notification for task: ${task.title}`);
           } else {
@@ -61,14 +61,12 @@ export const scheduleReminderCheck = () => {
       const fiveMinutesAgo = new Date(now.getTime() - 5 * 60 * 1000);
       
       // Find notes with reminders that are due and notification hasn't been sent
-      const dueReminders = await NoteForm.find({
-        reminder: { 
-          $ne: null,
-          $lte: now,
-          $gte: fiveMinutesAgo
-        },
-        reminderNotificationSent: false,
-        trashed: false
+      const dueReminders = await prisma.note.findMany({
+        where: {
+          reminder: { not: null, lte: now, gte: fiveMinutesAgo },
+          reminderNotificationSent: false,
+          trashed: false
+        }
       });
 
       console.log(`Found ${dueReminders.length} due reminders without notifications`);
@@ -78,8 +76,7 @@ export const scheduleReminderCheck = () => {
         
         if (result.success || result.permanent) {
           // Do not retry notifications for deleted Clerk users.
-          note.reminderNotificationSent = true;
-          await note.save();
+          await prisma.note.update({ where: { id: note.id }, data: { reminderNotificationSent: true } });
           if (result.success) {
             console.log(`✅ Sent reminder notification for note: ${note.title || 'Untitled'}`);
           } else {
@@ -111,13 +108,10 @@ export const scheduleDailyDigest = () => {
       endOfDay.setHours(23, 59, 59, 999);
       
       // Find all users with tasks due today
-      const tasksDueToday = await Task.find({
+      const tasksDueToday = await prisma.task.findMany({ where: {
         completed: false,
-        dueDate: { 
-          $gte: today,
-          $lte: endOfDay
-        }
-      });
+        dueDate: { gte: today, lte: endOfDay }
+      } });
 
       // Group tasks by user
       const tasksByUser = {};
@@ -160,17 +154,14 @@ export const scheduleUpcomingTaskReminder = () => {
       const fortyMinutesLater = new Date(now.getTime() + 40 * 60 * 1000);
       
       // Find tasks due in 30-40 minutes that haven't been notified recently
-      const upcomingTasks = await Task.find({
+      const upcomingTasks = await prisma.task.findMany({ where: {
         completed: false,
-        dueDate: { 
-          $gte: thirtyMinutesLater,
-          $lte: fortyMinutesLater
-        },
-        $or: [
+        dueDate: { gte: thirtyMinutesLater, lte: fortyMinutesLater },
+        OR: [
           { lastNotificationSent: null },
-          { lastNotificationSent: { $lt: new Date(now.getTime() - 60 * 60 * 1000) } } // Not notified in last hour
+          { lastNotificationSent: { lt: new Date(now.getTime() - 60 * 60 * 1000) } }
         ]
-      });
+      } });
 
       console.log(`Found ${upcomingTasks.length} upcoming tasks to notify`);
 
@@ -178,8 +169,7 @@ export const scheduleUpcomingTaskReminder = () => {
         const result = await sendOverdueTaskNotification(task);
         
         if (result.success || result.permanent) {
-          task.lastNotificationSent = now;
-          await task.save();
+          await prisma.task.update({ where: { id: task.id }, data: { lastNotificationSent: now } });
           if (result.success) {
             console.log(`✅ Sent upcoming reminder for task: ${task.title}`);
           } else {

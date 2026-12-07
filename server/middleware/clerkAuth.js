@@ -1,6 +1,5 @@
 import { verifyToken } from '@clerk/backend';
-
-const CLERK_SECRET_KEY = process.env.CLERK_SECRET_KEY;
+import { prisma } from '../config/prisma.js';
 
 export const clerkAuth = async (req, res, next) => {
   try {
@@ -15,12 +14,16 @@ export const clerkAuth = async (req, res, next) => {
       return res.status(500).json({ message: 'Server configuration error' });
     }
 
-    const payload = await verifyToken(token, {
-      secretKey: CLERK_SECRET_KEY,
-    });
+    const secretKey = process.env.CLERK_SECRET_KEY;
+    if (!secretKey) {
+      console.error('CLERK_SECRET_KEY is not set');
+      return res.status(500).json({ message: 'Server configuration error' });
+    }
+
+    const payload = await verifyToken(token, { secretKey });
 
     // Add user info to request
-    req.user = {
+    const user = {
       id: payload.sub,
       email: payload.email,
       firstName: payload.first_name,
@@ -28,9 +31,21 @@ export const clerkAuth = async (req, res, next) => {
       fullName: payload.name
     };
 
+    await prisma.user.upsert({
+      where: { id: user.id },
+      create: user,
+      update: Object.fromEntries(Object.entries(user).filter(([key, value]) => key !== 'id' && value != null))
+    });
+
+    req.user = user;
+    req.userId = user.id;
     next();
   } catch (error) {
-    console.error('Clerk token verification failed:', error);
-    return res.status(401).json({ message: 'Invalid token' });
+    if (error?.name === 'TokenVerificationError' || error?.status === 401) {
+      console.error('Clerk token verification failed:', error.message);
+      return res.status(401).json({ message: 'Invalid token' });
+    }
+    console.error('Unable to prepare authenticated user record:', error);
+    return res.status(500).json({ message: 'Unable to initialize user data' });
   }
 }; 

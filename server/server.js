@@ -1,5 +1,4 @@
 import express from "express";
-import mongoose from "mongoose";
 import cors from "cors";
 import taskRoutes from "./routes/taskRoutes.js";
 import chatRoutes from "./routes/chatRoutes.js";
@@ -11,6 +10,8 @@ import dotenv from 'dotenv';
 import { initializeSchedulers } from "./utils/notificationScheduler.js";
 import { testEmailConfiguration } from "./utils/notificationService.js";
 import { startWorker } from "./workers/scheduleWorker.js";
+import { prisma } from "./config/prisma.js";
+import { getLocalAppDatabaseUrl } from "./utils/postgresAppConfig.js";
 
 // Load environment variables
 dotenv.config();
@@ -18,6 +19,8 @@ dotenv.config();
 const PORT = process.env.PORT || 5000;
 
 const app = express();
+let databaseConnected = false;
+let scheduleWorker;
 app.use(express.json());
 
 // Configure CORS for both local dev and production
@@ -56,29 +59,39 @@ app.options('*', cors({
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
-// Connect to MongoDB
-mongoose.connect(process.env.MONGO_URI || "mongodb://localhost:27017/chronosyncDB")
-.then(() => {
-  console.log("MongoDB connected successfully!");
-  
-  // Initialize notification schedulers after DB connection
-  initializeSchedulers();
-  
-  // Test email configuration
-  testEmailConfiguration();
-
-  // Start the BullMQ schedule worker in-process.
-  // This means you only need one terminal — no separate `npm run worker` needed.
+async function startServer() {
   try {
-    startWorker();
-  } catch (err) {
-    console.error('[server] Failed to start schedule worker:', err.message);
-    console.warn('[server] AI scheduling will be unavailable until this is fixed.');
+    getLocalAppDatabaseUrl();
+    await prisma.$connect();
+    databaseConnected = true;
+    console.log("PostgreSQL connected successfully!");
+
+    initializeSchedulers();
+    testEmailConfiguration();
+    scheduleWorker = startWorker();
+    const server = app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+
+    const shutdown = async signal => {
+      console.log(`[server] ${signal} received; shutting down`);
+      server.close(async () => {
+        await scheduleWorker?.close();
+        databaseConnected = false;
+        await prisma.$disconnect();
+        process.exit(0);
+      });
+    };
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
+  } catch (error) {
+    console.error("PostgreSQL connection error:", error);
+    try {
+      await prisma.$disconnect();
+    } catch (disconnectError) {
+      console.error("PostgreSQL disconnect failed:", disconnectError);
+    }
+    process.exitCode = 1;
   }
-})
-.catch((err) => {
-  console.error("MongoDB connection error:", err);
-});
+}
 
 // Test authentication route using Clerk
 app.get('/api/test-auth', clerkAuth, (req, res) => {
@@ -107,10 +120,9 @@ app.use('/api/notifications', clerkAuth, notificationRoutes);
 app.get('/api/status', (req, res) => {
   res.json({
     server: 'running',
-    mongodb: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+    postgresql: databaseConnected ? 'connected' : 'disconnected',
     timestamp: new Date().toISOString()
   });
 });
 
-// Start Server
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+startServer();

@@ -1,5 +1,6 @@
 import express from 'express';
-import Task from '../models/Task.js';
+import { prisma } from '../config/prisma.js';
+import { serializeTask } from '../utils/apiSerializers.js';
 import dotenv from 'dotenv';
 import { verifyToken } from '@clerk/backend';
 
@@ -8,26 +9,16 @@ import {
   updateStatsOnTaskComplete,
   updateStatsOnTaskDelete,
   getComprehensiveStats,
-} from '../utils/statsManager.js';
-
-import {
   updateProductivityOnTaskCreate,
   updateProductivityOnTaskComplete,
   getProductivityScoreData,
-} from '../utils/productivityManager.js';
-
-import {
   updateCompletionStreak,
   storeCompletionTime,
   calculateAverageCompletionTime,
   getCompletionStreakData,
-} from '../utils/analyticsManager.js';
-
-import {
   updateBadgeOnTaskComplete,
-  updateStreakBadge,
   getBadgeData,
-} from '../utils/badgeManager.js';
+} from '../utils/prismaEngagement.js';
 
 dotenv.config();
 
@@ -91,28 +82,27 @@ router.post('/', verifyTokenMiddleware, async (req, res) => {
       userId: req.userId
     });
 
-    const task = new Task({
-      title,
-      description,
-      dueDate: dueDateTime,
-      dueTime,
-      priority,
-      tags,
-      estimatedTime,
-      category,
-      user: req.userId
+    const task = await prisma.$transaction(async transaction => {
+      const createdTask = await transaction.task.create({
+        data: {
+          title,
+          description,
+          dueDate: dueDateTime,
+          dueTime,
+          priority,
+          tags,
+          estimatedTime,
+          category,
+          user: req.userId
+        }
+      });
+      await updateStatsOnTaskCreate(req.userId, createdTask, transaction);
+      await updateProductivityOnTaskCreate(req.userId, createdTask, transaction);
+      return createdTask;
     });
-
-    await task.save();
     console.log('Task created successfully:', task);
     
-    // Update user statistics
-    await updateStatsOnTaskCreate(req.userId, task);
-    
-    // Update productivity score
-    await updateProductivityOnTaskCreate(req.userId, task);
-    
-    res.status(201).json(task);
+    res.status(201).json(serializeTask(task));
   } catch (error) {
     console.error('Error creating task:', error);
     console.error('Error details:', {
@@ -194,8 +184,7 @@ router.get('/week-over-week', verifyTokenMiddleware, async (req, res) => {
   try {
     console.log('Week-over-week endpoint called for user:', req.userId);
     
-    const UserStats = (await import('../models/UserStats.js')).default;
-    const userStats = await UserStats.findOne({ user: req.userId });
+    const userStats = await prisma.userStats.findUnique({ where: { user: req.userId } });
     
     if (!userStats) {
       return res.json([
@@ -247,14 +236,15 @@ router.get('/week-over-week', verifyTokenMiddleware, async (req, res) => {
     }
     
     // Get ongoing tasks for current week from active tasks
-    const Task = (await import('../models/Task.js')).default;
-    const currentWeekOngoing = await Task.countDocuments({
-      user: req.userId,
-      completed: false,
-      $or: [
-        { createdAt: { $gte: currentWeekStart, $lte: currentWeekEnd } },
-        { dueDate: { $gte: currentWeekStart, $lte: currentWeekEnd } }
-      ]
+    const currentWeekOngoing = await prisma.task.count({
+      where: {
+        user: req.userId,
+        completed: false,
+        OR: [
+          { createdAt: { gte: currentWeekStart, lte: currentWeekEnd } },
+          { dueDate: { gte: currentWeekStart, lte: currentWeekEnd } }
+        ]
+      }
     });
     
     currentWeekTasks += currentWeekOngoing;
@@ -275,17 +265,12 @@ router.get('/week-over-week', verifyTokenMiddleware, async (req, res) => {
 // Get category completions for pie chart
 router.get('/category-completions', verifyTokenMiddleware, async (req, res) => {
   try {
-    const UserStats = (await import('../models/UserStats.js')).default;
-    const userStats = await UserStats.findOne({ user: req.userId });
+    const userStats = await prisma.userStats.findUnique({ where: { user: req.userId } });
     if (!userStats || !userStats.categoryCompletions) {
       return res.json({});
     }
     // Convert Map to plain object
-    const completions = {};
-    for (const [key, value] of userStats.categoryCompletions.entries()) {
-      completions[key] = value;
-    }
-    res.json(completions);
+    res.json(userStats.categoryCompletions ?? {});
   } catch (error) {
     console.error('Error fetching category completions:', error);
     res.status(500).json({ message: 'Error fetching category completions' });
@@ -295,9 +280,8 @@ router.get('/category-completions', verifyTokenMiddleware, async (req, res) => {
 // Fix badge progress for existing users (admin endpoint)
 router.post('/fix-badges', verifyTokenMiddleware, async (req, res) => {
   try {
-    const { fixBadgeProgress } = await import('../utils/fixBadgeProgress.js');
-    await fixBadgeProgress();
-    res.json({ message: 'Badge progress fix completed' });
+    const badge = await getBadgeData(req.userId);
+    res.json({ message: 'Badge progress refreshed', badge });
   } catch (error) {
     console.error('Error fixing badge progress:', error);
     res.status(500).json({ message: 'Error fixing badge progress' });
@@ -307,8 +291,17 @@ router.post('/fix-badges', verifyTokenMiddleware, async (req, res) => {
 // Run category stats migration
 router.post('/migrate-category-stats', verifyTokenMiddleware, async (req, res) => {
   try {
-    const { migrateCategoryStats } = await import('../utils/migrateCategoryStats.js');
-    await migrateCategoryStats();
+    const grouped = await prisma.task.groupBy({
+      by: ['category'],
+      where: { user: req.userId, completed: true },
+      _count: { _all: true }
+    });
+    const categoryCompletions = Object.fromEntries(grouped.map(item => [item.category, item._count._all]));
+    await prisma.userStats.upsert({
+      where: { user: req.userId },
+      create: { user: req.userId, categoryCompletions },
+      update: { categoryCompletions, lastUpdated: new Date() }
+    });
     res.json({ message: 'Category stats migration completed' });
   } catch (error) {
     console.error('Error running category stats migration:', error);
@@ -319,8 +312,6 @@ router.post('/migrate-category-stats', verifyTokenMiddleware, async (req, res) =
 // Get productivity insights
 router.get('/productivity-insights', verifyTokenMiddleware, async (req, res) => {
   try {
-    const Task = (await import('../models/Task.js')).default;
-    const UserStats = (await import('../models/UserStats.js')).default;
     
     // Get current week boundaries
     const now = new Date();
@@ -332,7 +323,7 @@ router.get('/productivity-insights', verifyTokenMiddleware, async (req, res) => 
     currentWeekEnd.setHours(23, 59, 59, 999);
     
     // Get user stats for historical data
-    const userStats = await UserStats.findOne({ user: req.userId });
+    const userStats = await prisma.userStats.findUnique({ where: { user: req.userId } });
     
     // Get completed tasks this week from dailyStats (preserved even if tasks are deleted)
     let completedTasksThisWeek = 0;
@@ -358,7 +349,7 @@ router.get('/productivity-insights', verifyTokenMiddleware, async (req, res) => 
     
     // Fallback: If no dailyStats data, use current tasks
     if (totalTasksThisWeek === 0) {
-      const allTasks = await Task.find({ user: req.userId });
+      const allTasks = await prisma.task.findMany({ where: { user: req.userId } });
       const createdThisWeek = allTasks.filter(task => {
         const createdDate = new Date(task.createdAt);
         return createdDate >= currentWeekStart && createdDate <= currentWeekEnd;
@@ -409,7 +400,7 @@ router.get('/productivity-insights', verifyTokenMiddleware, async (req, res) => 
           })
           .forEach(stat => {
             if (stat.categoryStats) {
-              stat.categoryStats.forEach((count, category) => {
+              Object.entries(stat.categoryStats ?? {}).forEach(([category, count]) => {
                 categoryCounts[category] = (categoryCounts[category] || 0) + count;
               });
             }
@@ -418,7 +409,7 @@ router.get('/productivity-insights', verifyTokenMiddleware, async (req, res) => 
       
       // Fallback to current tasks if no historical category data
       if (Object.keys(categoryCounts).length === 0) {
-        const allTasks = await Task.find({ user: req.userId });
+        const allTasks = await prisma.task.findMany({ where: { user: req.userId } });
         const createdThisWeek = allTasks.filter(task => {
           const createdDate = new Date(task.createdAt);
           return createdDate >= currentWeekStart && createdDate <= currentWeekEnd;
@@ -491,8 +482,8 @@ router.get('/badges', verifyTokenMiddleware, async (req, res) => {
 // Get all tasks for the authenticated user
 router.get('/', verifyTokenMiddleware, async (req, res) => {
   try {
-    const tasks = await Task.find({ user: req.userId }).sort({ dueDate: 1 });
-    res.json(tasks);
+    const tasks = await prisma.task.findMany({ where: { user: req.userId }, orderBy: { dueDate: 'asc' } });
+    res.json(tasks.map(serializeTask));
   } catch (error) {
     console.error('Error fetching tasks:', error);
     res.status(500).json({ message: 'Error fetching tasks' });
@@ -502,45 +493,46 @@ router.get('/', verifyTokenMiddleware, async (req, res) => {
 // Toggle task completion
 router.patch('/:id/toggle', verifyTokenMiddleware, async (req, res) => {
   try {
-    const task = await Task.findOne({ _id: req.params.id, user: req.userId });
+    const task = await prisma.task.findFirst({ where: { id: req.params.id, user: req.userId } });
     
     if (!task) {
       return res.status(404).json({ message: 'Task not found' });
     }
 
-    const wasCompleted = !task.completed; // This will be the new state
-    task.completed = wasCompleted;
+    const wasCompleted = !task.completed;
+    let completedAt = task.completedAt;
+    let overdueNotificationSent = task.overdueNotificationSent;
     
     // Set completion time when task is completed
     if (wasCompleted) {
-      task.completedAt = new Date();
+      completedAt = new Date();
       // Reset overdue notification flag when task is completed
-      task.overdueNotificationSent = false;
+      overdueNotificationSent = false;
     } else {
-      task.completedAt = null; // Clear completion time when uncompleted
+      completedAt = null;
     }
-    
-    await task.save();
-    
-    // Update user statistics
-    await updateStatsOnTaskComplete(req.userId, task, wasCompleted);
-    
-    // Update productivity score
-    await updateProductivityOnTaskComplete(req.userId, task, wasCompleted);
-    
-    // Update completion streak
-    const streakBadgeResult = await updateCompletionStreak(req.userId, task, wasCompleted);
-    
-    // Update badge progress
-    const { badge, newlyEarnedBadge } = await updateBadgeOnTaskComplete(req.userId, wasCompleted);
-    
-    // Store completion time when task is completed
-    if (wasCompleted) {
-      await storeCompletionTime(req.userId, task);
-    }
+
+    const { updatedTask, streakBadgeResult, newlyEarnedBadge } = await prisma.$transaction(async transaction => {
+      const stateChange = await transaction.task.updateMany({
+        where: { id: task.id, user: req.userId, completed: task.completed },
+        data: { completed: wasCompleted, completedAt, overdueNotificationSent }
+      });
+      if (!stateChange.count) {
+        const conflict = new Error('Task completion state changed concurrently');
+        conflict.code = 'TASK_STATE_CONFLICT';
+        throw conflict;
+      }
+      const savedTask = await transaction.task.findUnique({ where: { id: task.id } });
+      await updateStatsOnTaskComplete(req.userId, savedTask, wasCompleted, transaction);
+      await updateProductivityOnTaskComplete(req.userId, savedTask, wasCompleted, transaction);
+      const streakResult = await updateCompletionStreak(req.userId, savedTask, wasCompleted, transaction);
+      const { newlyEarnedBadge: taskBadge } = await updateBadgeOnTaskComplete(req.userId, wasCompleted, transaction);
+      if (wasCompleted) await storeCompletionTime(req.userId, savedTask, transaction);
+      return { updatedTask: savedTask, streakBadgeResult: streakResult, newlyEarnedBadge: taskBadge };
+    });
     
     // Return task with badge information if a new badge was earned
-    const response = { task };
+    const response = { task: serializeTask(updatedTask) };
     if (newlyEarnedBadge) {
       response.newlyEarnedBadge = newlyEarnedBadge;
     } else if (streakBadgeResult) {
@@ -556,6 +548,9 @@ router.patch('/:id/toggle', verifyTokenMiddleware, async (req, res) => {
     res.json(response);
   } catch (error) {
     console.error('Error toggling task:', error);
+    if (error.code === 'TASK_STATE_CONFLICT') {
+      return res.status(409).json({ message: 'Task completion state changed; please retry' });
+    }
     res.status(500).json({ message: 'Error toggling task' });
   }
 });
@@ -563,20 +558,16 @@ router.patch('/:id/toggle', verifyTokenMiddleware, async (req, res) => {
 // Delete a task
 router.delete('/:id', verifyTokenMiddleware, async (req, res) => {
   try {
-    const task = await Task.findOne({ _id: req.params.id, user: req.userId });
+    const task = await prisma.task.findFirst({ where: { id: req.params.id, user: req.userId } });
     
     if (!task) {
       return res.status(404).json({ message: 'Task not found' });
     }
 
-    // Update user statistics before deleting
-    await updateStatsOnTaskDelete(req.userId, task);
-    
-    // Note: We intentionally do NOT update productivity scores when deleting tasks
-    // This ensures that productivity data remains consistent and isn't affected by task deletions
-    
-    // Now delete the task
-    await Task.findByIdAndDelete(req.params.id);
+    await prisma.$transaction(async transaction => {
+      await updateStatsOnTaskDelete(req.userId, task, transaction);
+      await transaction.task.delete({ where: { id: task.id } });
+    });
 
     res.json({ message: 'Task deleted successfully' });
   } catch (error) {

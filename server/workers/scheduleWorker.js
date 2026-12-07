@@ -12,7 +12,7 @@
 //
 // Responsibilities:
 //   1. Pull job payload { userId, taskIds, prompt } from Redis.
-//   2. Fetch the authoritative task documents from MongoDB by their IDs.
+//   2. Fetch the authoritative task records from PostgreSQL by their IDs.
 //   3. Run the Gemini prompt-builder + retry logic (same code the old route used).
 //   4. Write the result (or error) into the ScheduleJob document.
 //
@@ -21,14 +21,13 @@
 
 import 'dotenv/config';
 import { fileURLToPath } from 'url';
-import mongoose from 'mongoose';
 import { Worker }  from 'bullmq';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
+import { prisma } from '../config/prisma.js';
+import { getLocalAppDatabaseUrl } from '../utils/postgresAppConfig.js';
 import { redisConnection }  from '../config/redis.js';
 import { SCHEDULE_QUEUE_NAME } from '../queues/scheduleQueue.js';
-import Task        from '../models/Task.js';
-import ScheduleJob from '../models/ScheduleJob.js';
 import {
   calculateTaskScore,
   compareScoredTasks,
@@ -538,21 +537,21 @@ async function processScheduleJob(job) {
 
   console.log(`[worker] Processing job ${bullJobId} for user ${userId} — ${taskIds.length} task IDs, ${conversationHistory.length} history msgs`);
 
-  // 1. Mark job as processing in MongoDB.
+  // 1. Mark job as processing in PostgreSQL.
   //    upsert:true so if the API hasn't created the doc yet we still have a record.
-  await ScheduleJob.findOneAndUpdate(
-    { bullJobId },
-    { $set: { bullJobId, userId, status: 'processing' } },
-    { upsert: true },
-  );
+  await prisma.scheduleJob.upsert({
+    where: { bullJobId },
+    create: { bullJobId, userId, status: 'processing' },
+    update: { status: 'processing' }
+  });
 
-  // 2. Fetch tasks from MongoDB (authoritative source — not Redis).
+  // 2. Fetch tasks from PostgreSQL (authoritative source — not Redis).
   //    Only fetch tasks that belong to this user (safety check).
   const tasks = taskIds.length > 0
-    ? await Task.find({ _id: { $in: taskIds }, user: userId }).lean()
+    ? await prisma.task.findMany({ where: { id: { in: taskIds }, user: userId } })
     : [];
 
-  console.log(`[worker] Fetched ${tasks.length}/${taskIds.length} tasks from MongoDB`);
+  console.log(`[worker] Fetched ${tasks.length}/${taskIds.length} tasks from PostgreSQL`);
 
   // 3. Try Gemini, fall back to local scheduler.
   const apiKey = process.env.GEMINI_API_KEY;
@@ -580,11 +579,11 @@ async function processScheduleJob(job) {
     model    = null;
   }
 
-  // 4. Write result to MongoDB.
-  await ScheduleJob.findOneAndUpdate(
-    { bullJobId },
-    { $set: { status: 'completed', response, source, model } },
-  );
+  // 4. Write result to PostgreSQL.
+  await prisma.scheduleJob.update({
+    where: { bullJobId },
+    data: { status: 'completed', response, source, model }
+  });
 
   console.log(`[worker] Job ${bullJobId} completed (source=${source})`);
   return { response, source, model };
@@ -596,7 +595,7 @@ async function processScheduleJob(job) {
 
 /**
  * Creates and starts the BullMQ Worker, attaching event listeners.
- * MongoDB must already be connected before calling this.
+ * PostgreSQL must already be connected before calling this.
  *
  * Call this from server.js to run the worker in-process (no second terminal
  * needed), or let start() below call it when the file is run standalone.
@@ -610,12 +609,16 @@ export function startWorker() {
       try {
         return await processScheduleJob(job);
       } catch (err) {
-        // Mark the job as failed in MongoDB so the polling endpoint can return an error.
+        // Mark the job as failed in PostgreSQL so the polling endpoint can return an error.
         // Use job.id directly — never job.data.bullJobId (race condition).
-        await ScheduleJob.findOneAndUpdate(
-          { bullJobId: String(job.id) },
-          { $set: { status: 'failed', errorMessage: err.message || 'Unknown worker error' } },
-        ).catch(() => {});  // swallow — don't mask the real error
+        try {
+          await prisma.scheduleJob.updateMany({
+            where: { bullJobId: String(job.id) },
+            data: { status: 'failed', errorMessage: err.message || 'Unknown worker error' }
+          });
+        } catch (updateError) {
+          console.error('[worker] Failed to record schedule job failure:', updateError);
+        }
         throw err;  // re-throw so BullMQ records the failure + handles retries
       }
     },
@@ -644,9 +647,9 @@ export function startWorker() {
 // ── Standalone entry-point (node workers/scheduleWorker.js) ──────────────────
 // Only runs when this file is executed directly, not when imported by server.js.
 async function start() {
-  const mongoUri = process.env.MONGO_URI || 'mongodb://localhost:27017/chronosyncDB';
-  await mongoose.connect(mongoUri);
-  console.log('[worker] MongoDB connected');
+  getLocalAppDatabaseUrl();
+  await prisma.$connect();
+  console.log('[worker] PostgreSQL connected');
 
   const worker = startWorker();
 
@@ -654,7 +657,7 @@ async function start() {
   const shutdown = async (signal) => {
     console.log(`[worker] ${signal} received — shutting down gracefully…`);
     await worker.close();
-    await mongoose.connection.close();
+    await prisma.$disconnect();
     process.exit(0);
   };
 

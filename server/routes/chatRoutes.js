@@ -1,6 +1,7 @@
 import express from 'express';
 import { verifyToken } from '@clerk/backend';
-import Chat from '../models/Chat.js';
+import { prisma } from '../config/prisma.js';
+import { serializeChat } from '../utils/apiSerializers.js';
 
 const router = express.Router();
 
@@ -55,17 +56,24 @@ router.post('/', verifyTokenMiddleware, async (req, res) => {
       });
     }
     
-    const newChat = new Chat({
-      title: title || 'Untitled Chat',
-      messages,
-      user: req.userId
+    const newChat = await prisma.chat.create({
+      data: {
+        title: title || 'Untitled Chat',
+        user: req.userId,
+        messages: {
+          create: messages.map((message, position) => ({
+            position,
+            type: message.type,
+            content: message.content,
+            ...(message.timestamp ? { timestamp: new Date(message.timestamp) } : {})
+          }))
+        }
+      },
+      include: { messages: { orderBy: { position: 'asc' } } }
     });
+    console.log('Chat saved successfully with ID:', newChat.id);
     
-    console.log('Saving chat to database...');
-    await newChat.save();
-    console.log('Chat saved successfully with ID:', newChat._id);
-    
-    res.status(201).json(newChat);
+    res.status(201).json(serializeChat(newChat));
   } catch (error) {
     console.error('Error saving chat:', error);
     res.status(500).json({ 
@@ -78,8 +86,12 @@ router.post('/', verifyTokenMiddleware, async (req, res) => {
 // Get all chats for the authenticated user
 router.get('/', verifyTokenMiddleware, async (req, res) => {
   try {
-    const userChats = await Chat.find({ user: req.userId }).sort({ createdAt: -1 });
-    res.json(userChats);
+    const userChats = await prisma.chat.findMany({
+      where: { user: req.userId },
+      orderBy: { createdAt: 'desc' },
+      include: { messages: { orderBy: { position: 'asc' } } }
+    });
+    res.json(userChats.map(serializeChat));
   } catch (error) {
     console.error('Error fetching chats:', error);
     res.status(500).json({ message: 'Error fetching chats' });
@@ -89,13 +101,16 @@ router.get('/', verifyTokenMiddleware, async (req, res) => {
 // Get a specific chat by ID
 router.get('/:id', verifyTokenMiddleware, async (req, res) => {
   try {
-    const chat = await Chat.findOne({ _id: req.params.id, user: req.userId });
+    const chat = await prisma.chat.findFirst({
+      where: { id: req.params.id, user: req.userId },
+      include: { messages: { orderBy: { position: 'asc' } } }
+    });
     
     if (!chat) {
       return res.status(404).json({ message: 'Chat not found' });
     }
     
-    res.json(chat);
+    res.json(serializeChat(chat));
   } catch (error) {
     console.error('Error fetching chat:', error);
     res.status(500).json({ message: 'Error fetching chat' });
@@ -105,9 +120,9 @@ router.get('/:id', verifyTokenMiddleware, async (req, res) => {
 // Delete a chat
 router.delete('/:id', verifyTokenMiddleware, async (req, res) => {
   try {
-    const chat = await Chat.findOneAndDelete({ _id: req.params.id, user: req.userId });
+    const chat = await prisma.chat.deleteMany({ where: { id: req.params.id, user: req.userId } });
     
-    if (!chat) {
+    if (!chat.count) {
       return res.status(404).json({ message: 'Chat not found' });
     }
     
