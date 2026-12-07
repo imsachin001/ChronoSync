@@ -1,0 +1,231 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("POSTGRES_APP_URL")
+}
+
+enum TaskPriority {
+  low
+  medium
+  high
+}
+
+enum ChatMessageType {
+  system
+  user
+  ai
+}
+
+enum ScheduleJobStatus {
+  pending
+  processing
+  completed
+  failed
+}
+
+model User {
+  id                 String             @id @db.VarChar(255)
+  email              String?
+  firstName          String?
+  lastName           String?
+  fullName           String?
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
+  tasks              Task[]
+  notes              Note[]
+  chats              Chat[]
+  scheduleJobs       ScheduleJob[]
+  stats              UserStats?
+  productivityScores ProductivityScore[]
+  completionStreak   CompletionStreak?
+  completionTimes    CompletionTime[]
+  badge              Badge?
+
+  @@map("users")
+}
+
+model LegacyAccount {
+  id        String   @id @db.VarChar(64)
+  name      String?
+  email     String?  @unique
+  password  String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@map("legacy_accounts")
+}
+
+model Task {
+  id                      String       @id @default(cuid()) @db.VarChar(64)
+  title                   String
+  description             String?
+  dueDate                 DateTime     @db.Timestamptz(3)
+  dueTime                 String
+  priority                TaskPriority @default(medium)
+  category                String
+  tags                    String[]     @default([])
+  estimatedTime           String?
+  completed               Boolean      @default(false)
+  completedAt             DateTime?    @db.Timestamptz(3)
+  user                    String       @map("user_id") @db.VarChar(255)
+  overdueNotificationSent Boolean      @default(false)
+  lastNotificationSent    DateTime?    @db.Timestamptz(3)
+  createdAt               DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime     @updatedAt @db.Timestamptz(3)
+  owner                   User         @relation(fields: [user], references: [id], onDelete: Cascade)
+  completionTimes         CompletionTime[]
+
+  @@index([user, dueDate])
+  @@index([user, dueDate, completed])
+  @@index([user, completed, completedAt])
+  @@index([user, completed, createdAt(sort: Desc)])
+  @@index([user])
+  @@index([user, overdueNotificationSent, dueDate])
+  @@map("tasks")
+}
+
+model Note {
+  id                        String   @id @default(cuid()) @db.VarChar(64)
+  title                     String   @default("")
+  content                   String
+  pinned                    Boolean  @default(false)
+  tags                      String[] @default([])
+  archived                  Boolean  @default(false)
+  trashed                   Boolean  @default(false)
+  reminder                  DateTime? @db.Timestamptz(3)
+  reminderNotificationSent  Boolean  @default(false)
+  createdAt                 DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt                 DateTime @updatedAt @db.Timestamptz(3)
+  user                      String   @map("user_id") @db.VarChar(255)
+  owner                     User     @relation(fields: [user], references: [id], onDelete: Cascade)
+
+  @@index([user, updatedAt(sort: Desc)])
+  @@index([reminder, reminderNotificationSent, trashed])
+  @@map("notes")
+}
+
+model Chat {
+  id        String        @id @default(cuid()) @db.VarChar(64)
+  title     String        @default("Untitled Chat")
+  user      String        @map("user_id") @db.VarChar(255)
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime      @updatedAt @db.Timestamptz(3)
+  owner     User          @relation(fields: [user], references: [id], onDelete: Cascade)
+  messages  ChatMessage[]
+
+  @@index([user, createdAt(sort: Desc)])
+  @@map("chats")
+}
+
+model ChatMessage {
+  id        String          @id @default(cuid()) @db.VarChar(64)
+  chatId    String          @db.VarChar(64)
+  position  Int
+  type      ChatMessageType
+  content   String
+  timestamp DateTime        @default(now()) @db.Timestamptz(3)
+  chat      Chat            @relation(fields: [chatId], references: [id], onDelete: Cascade)
+
+  @@unique([chatId, position])
+  @@map("chat_messages")
+}
+
+model ScheduleJob {
+  id           String           @id @default(cuid()) @db.VarChar(64)
+  bullJobId    String           @unique @db.VarChar(255)
+  userId       String           @db.VarChar(255)
+  prompt       String?
+  status       ScheduleJobStatus @default(pending)
+  response     String?
+  source       String?
+  model        String?
+  errorMessage String?
+  expiresAt    DateTime         @default(dbgenerated("(now() + interval '1 hour')")) @db.Timestamptz(3)
+  createdAt    DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime         @updatedAt @db.Timestamptz(3)
+  owner        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([expiresAt])
+  @@map("schedule_jobs")
+}
+
+model UserStats {
+  id                   String   @id @default(cuid()) @db.VarChar(64)
+  user                 String   @unique @map("user_id") @db.VarChar(255)
+  totalTasksAssigned   Int      @default(0)
+  totalTasksCompleted  Int      @default(0)
+  totalTasksOverdue    Int      @default(0)
+  dailyStats           Json     @default("[]")
+  categoryCompletions  Json     @default("{}")
+  lastUpdated          DateTime @default(now()) @db.Timestamptz(3)
+  createdAt            DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime @updatedAt @db.Timestamptz(3)
+  owner                User     @relation(fields: [user], references: [id], onDelete: Cascade)
+
+  @@map("user_stats")
+}
+
+model ProductivityScore {
+  id         String   @id @default(cuid()) @db.VarChar(64)
+  user       String   @map("user_id") @db.VarChar(255)
+  weekStart  DateTime @db.Timestamptz(3)
+  weekEnd    DateTime @db.Timestamptz(3)
+  dailyScores Json
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
+  owner      User     @relation(fields: [user], references: [id], onDelete: Cascade)
+
+  @@unique([user, weekStart])
+  @@map("productivity_scores")
+}
+
+model CompletionStreak {
+  id                String    @id @default(cuid()) @db.VarChar(64)
+  user              String    @unique @map("user_id") @db.VarChar(255)
+  currentStreak     Int       @default(0)
+  longestStreak     Int       @default(0)
+  lastCompletedDate DateTime? @db.Timestamptz(3)
+  completedDates    DateTime[] @default([]) @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
+  owner             User      @relation(fields: [user], references: [id], onDelete: Cascade)
+
+  @@map("completion_streaks")
+}
+
+model CompletionTime {
+  id                   String   @id @default(cuid()) @db.VarChar(64)
+  user                 String   @map("user_id") @db.VarChar(255)
+  taskId               String?  @map("task_id") @db.VarChar(64)
+  taskTitle            String
+  createdAt            DateTime @db.Timestamptz(3)
+  completedAt          DateTime @db.Timestamptz(3)
+  completionTimeHours  Float
+  recordCreatedAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime @updatedAt @db.Timestamptz(3)
+  owner                User     @relation(fields: [user], references: [id], onDelete: Cascade)
+  task                 Task?    @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@unique([user, taskId])
+  @@index([user, completedAt])
+  @@map("completion_times")
+}
+
+model Badge {
+  id                    String   @id @default(cuid()) @db.VarChar(64)
+  user                  String   @unique @map("user_id") @db.VarChar(255)
+  taskCompletionBadge   Json
+  streakBadge           Json
+  totalTasksCompleted   Int      @default(0)
+  currentStreak         Int      @default(0)
+  badgesEarned          Json     @default("[]")
+  createdAt             DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime @updatedAt @db.Timestamptz(3)
+  owner                 User     @relation(fields: [user], references: [id], onDelete: Cascade)
+
+  @@map("badges")
+}
