@@ -22,6 +22,10 @@ config.local.js
 *.db
 *.sqlite
 *.sqlite3
+/benchmarks/.env.benchmark
+/benchmarks/data/
+/benchmarks/results/
+/.env.postgres
 
 # Logs
 logs

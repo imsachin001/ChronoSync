@@ -421,7 +421,7 @@ db.tasks.aggregate([{ $indexStats: {} }])
 
 ## ✅ Completion Checklist
 
-- [x] Identified all actual query patterns (17 queries, 5 patterns)
+- [x] Audited benchmark workload definitions (6 explain cases, 4 scale cases, 6 distinct query shapes)
 - [x] Designed strategic indexes (5 total)
 - [x] Added indexes to Task.js model
 - [x] Created performance measurement script

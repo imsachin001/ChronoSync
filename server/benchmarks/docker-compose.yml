@@ -1,0 +1,38 @@
+services:
+  mongo-benchmark:
+    image: mongo:7
+    container_name: chronosync-mongo-benchmark
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${BENCHMARK_DB_USER:?Set BENCHMARK_DB_USER in .env.benchmark}
+      MONGO_INITDB_ROOT_PASSWORD: ${BENCHMARK_DB_PASSWORD:?Set BENCHMARK_DB_PASSWORD in .env.benchmark}
+      MONGO_INITDB_DATABASE: chronosync_benchmark
+    ports:
+      - "127.0.0.1:27018:27017"
+    volumes:
+      - mongo-benchmark-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  postgres-benchmark:
+    image: postgres:16
+    container_name: chronosync-postgres-benchmark
+    environment:
+      POSTGRES_USER: ${BENCHMARK_DB_USER:?Set BENCHMARK_DB_USER in .env.benchmark}
+      POSTGRES_PASSWORD: ${BENCHMARK_DB_PASSWORD:?Set BENCHMARK_DB_PASSWORD in .env.benchmark}
+      POSTGRES_DB: chronosync_benchmark
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-benchmark-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d chronosync_benchmark"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  mongo-benchmark-data:
+  postgres-benchmark-data:

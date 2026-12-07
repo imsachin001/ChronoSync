@@ -9,7 +9,22 @@
     "dev": "nodemon server.js",
     "worker": "node workers/scheduleWorker.js",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand",
-    "dev:worker": "nodemon workers/scheduleWorker.js"
+    "dev:worker": "nodemon workers/scheduleWorker.js",
+    "prisma:generate": "prisma generate --schema prisma/schema.prisma",
+    "prisma:push:benchmark": "node benchmarks/prismaCommand.js db push",
+    "db:migrate:dev": "node scripts/prismaMigrate.js dev",
+    "db:migrate:deploy": "node scripts/prismaMigrate.js deploy",
+    "db:transfer:mongo": "node scripts/migrateMongoToPostgres.js",
+    "benchmark:generate": "node benchmarks/generateDataset.js",
+    "benchmark:load:mongodb": "node benchmarks/loadDataset.js --database=mongo",
+    "benchmark:load:postgres": "node benchmarks/loadDataset.js --database=postgres",
+    "benchmark:compare": "node benchmarks/run.js --suite=compare",
+    "benchmark:measure": "node benchmarks/run.js --suite=measure",
+    "benchmark:scale": "node benchmarks/run.js --suite=scale",
+    "benchmark:index-comparison": "node benchmarks/run.js --suite=index-comparison --databases=mongo",
+    "benchmark:postgres:plans": "node benchmarks/postgresPlans.js",
+    "benchmark:postgres:optimize": "node benchmarks/optimizePostgres.js",
+    "benchmark:postgres:verify": "node benchmarks/verifyPostgresEquivalence.js"
   },
   "dependencies": {
     "@clerk/backend": "^2.6.3",
@@ -22,12 +37,14 @@
     "express": "^4.21.2",
     "ioredis": "^6.0.0",
     "jsonwebtoken": "^9.0.0",
+    "@prisma/client": "^6.19.0",
     "mongoose": "^7.0.3",
     "node-cron": "^3.0.3",
     "nodemailer": "^8.0.3"
   },
   "devDependencies": {
     "jest": "^29.7.0",
-    "nodemon": "^2.0.22"
+    "nodemon": "^2.0.22",
+    "prisma": "^6.19.0"
   }
 }
