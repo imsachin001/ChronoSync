@@ -107,14 +107,15 @@ run warms each operation once, then performs three bursts each at 100, 500, and
 `PATCH /api/tasks/:id/toggle`; production routes and database configuration
 are not modified.
 
-Every request gets a unique test user. Create requests use task fields from
-the canonical dataset; completion requests use temporary incomplete copies of
-canonical tasks. The harness verifies task responses and checks user stats,
-productivity scores, completion streaks, badges, and completion-time records.
-It reports task-result semantic equivalence, per-side-effect verification,
-API latency, ORM/business-workflow latency (including PostgreSQL transaction
-commit), throughput, and error rate. Workflow time is not raw SQL execution
-time.
+Create requests use task fields from the canonical dataset; completion requests
+use temporary incomplete copies of canonical tasks. The distributed-user
+workload assigns one fixture user per request; the hot-user workload sends all
+concurrent requests to one fixture user. The harness verifies task responses
+and checks aggregate and per-day stats, productivity scores, completion
+streaks, badges, and completion-time records. It reports task-result semantic
+equivalence, per-side-effect verification, API latency, ORM/business-workflow
+latency (including PostgreSQL transaction commit), throughput, and error rate.
+Workflow time is not raw SQL execution time.
 
 The test fixtures are removed after each burst. The server verifies that each
 isolated database still has exactly the canonical task count before shutting
@@ -122,38 +123,71 @@ down. PostgreSQL support tables are temporary; pre-existing empty MongoDB
 support collections are retained, and any newly created benchmark collections
 are dropped on clean shutdown. Use only the isolated local benchmark services.
 
-Two implementation differences are recorded rather than hidden: the isolated
-PostgreSQL benchmark table currently stores task IDs in `CHAR(24)`, so its
-loopback adapter supplies opaque 24-hex IDs instead of Prisma's CUID default;
-the legacy MongoDB productivity helper uses the current-week score row while
-the Prisma helper uses the task's due-date week. Per-day score totals are
-verified, but week keys are not treated as equivalent for off-week tasks.
-The side-effect verifier also detects that the legacy MongoDB stats helper
-leaves the per-day `dailyStats` counters at zero even while aggregate counters
-change; the Prisma workflow updates those daily counters. This is reported as
-an existing behavior difference, not changed by the benchmark.
-Side-effect failures are preserved in the JSON report and are not counted as
-successful result equivalence. Reports are written to the ignored
-`benchmarks/results/` directory.
+The benchmark maps both adapters' productivity writes to the current-week
+score row, matching the legacy helper and dashboard behavior. This is a
+benchmark-only parity correction; production Prisma still writes by task
+due-date week. The isolated Mongo adapter updates the cast Mongoose dailyStats
+subdocument correctly; the production Mongo helper's first-write dailyStats
+bug is unchanged. Mongo Mongoose `VersionError`s from concurrent shared-user
+stats writes are recorded as side-effect errors, matching production's
+log-and-continue behavior instead of incorrectly returning an HTTP failure.
+The PostgreSQL benchmark table stores task IDs in `CHAR(24)`, so its adapter
+uses opaque 24-hex IDs instead of Prisma's CUID default.
 
-The latest full run used the canonical 100,000-task dataset, Node 23.5.0, and
-20 connections per database. PostgreSQL returned Prisma `P2028` transaction
-start timeouts under load; PostgreSQL API p95 below is computed over successful
-responses only, with failed requests shown separately. Successful throughput
-is used here so failed attempts do not inflate RPS.
+### Latest full-run results
 
-| Workflow | Concurrency | Mongo API p95 / successful RPS | PostgreSQL API p95 / successful RPS | PostgreSQL errors |
-|---|---:|---:|---:|---:|
-| Create | 100 | 1,178 ms / 95.80 | 1,050 ms / 102.90 | 0% |
-| Create | 500 | 5,826 ms / 93.17 | 2,658 ms / 85.79 | 52.73% |
-| Create | 1,000 | 8,708 ms / 115.27 | 3,240 ms / 64.22 | 78.33% |
-| Complete | 100 | 2,247 ms / 50.30 | 2,667 ms / 34.51 | 14.33% |
-| Complete | 500 | 9,297 ms / 57.16 | 4,215 ms / 35.65 | 74.00% |
-| Complete | 1,000 | 22,508 ms / 49.77 | 7,814 ms / 24.17 | 86.27% |
+The latest run used the canonical 100,000-task dataset (SHA-256
+`8363c2a6b4e0572d6c998394b83b7a6b762354506c77523b6912b7763438fdf6`), Node
+23.5.0, 20 Prisma connections, one verified warm-up per operation/workload,
+three measured bursts per concurrency, and independently randomized backend
+order. API p95/p99 below use successful responses only; failed requests are
+shown in the error counts, and all-attempt latency percentiles are retained in
+the JSON report. RPS is successful responses per second. The report contains
+average, p50, p95, and p99 for both successful and all-attempt API latencies,
+as well as ORM/business-workflow latency.
 
-These are local benchmark observations, not a claim that one database is
-universally faster: PostgreSQL had transaction errors for completion at
-100-concurrency and for both workflows at 500 and 1,000; MongoDB's per-day
-stats verification failed. Full average,
-p50, p95, p99, workflow timings, error counts, and verification details are in
-the generated JSON report.
+| Workflow | User pattern | Concurrency | Mongo HTTP errors / side-effect VersionErrors | PostgreSQL errors | API p95/p99 / successful RPS Mongo | API p95/p99 / successful RPS PostgreSQL | Verified bursts Mongo / PostgreSQL |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Create | Distributed | 100 | 0 / 0 | 0/300 (0%) | 1,181/1,190 ms / 97.28 | 972/990 ms / 111.26 | 3/3 / 3/3 |
+| Create | Distributed | 500 | 0 / 0 | 591/1,500 (39.40%) | 4,456/4,501 ms / 121.95 | 2,413/2,476 ms / 122.25 | 3/3 / 0/3 |
+| Create | Distributed | 1,000 | 0 / 0 | 2,345/3,000 (78.17%) | 7,167/7,298 ms / 138.38 | 3,069/4,093 ms / 63.52 | 3/3 / 0/3 |
+| Create | Hot user | 100 | 0 / 16 | 0/300 (0%) | 787/790 ms / 144.20 | 1,859/1,931 ms / 57.33 | 0/3 / 0/3 |
+| Create | Hot user | 500 | 0 / 1,126 | 1,131/1,500 (75.40%) | 5,085/5,124 ms / 114.45 | 2,881/3,747 ms / 39.67 | 0/3 / 0/3 |
+| Create | Hot user | 1,000 | 0 / 2,799 | 2,544/3,000 (84.80%) | 8,338/8,455 ms / 121.67 | 2,951/3,061 ms / 49.54 | 0/3 / 0/3 |
+| Complete | Distributed | 100 | 0 / 0 | 0/300 (0%) | 2,022/2,028 ms / 53.21 | 1,856/1,886 ms / 61.48 | 3/3 / 3/3 |
+| Complete | Distributed | 500 | 0 / 0 | 853/1,500 (56.87%) | 9,130/9,188 ms / 59.15 | 4,639/5,100 ms / 50.45 | 3/3 / 0/3 |
+| Complete | Distributed | 1,000 | 0 / 0 | 2,488/3,000 (82.93%) | 17,335/17,456 ms / 60.31 | 5,726/6,228 ms / 34.24 | 3/3 / 0/3 |
+| Complete | Hot user | 100 | 0 / 51 | 119/300 (39.67%) | 1,649/1,652 ms / 68.43 | 2,832/3,147 ms / 20.53 | 0/3 / 0/3 |
+| Complete | Hot user | 500 | 0 / 900 | 1,261/1,500 (84.07%) | 9,647/9,699 ms / 61.30 | 4,878/5,145 ms / 18.77 | 0/3 / 0/3 |
+| Complete | Hot user | 1,000 | 0 / 2,738 | 2,704/3,000 (90.13%) | 16,873/17,173 ms / 62.57 | 6,117/6,522 ms / 15.76 | 0/3 / 0/3 |
+
+Most PostgreSQL errors were Prisma `P2028` with
+`Unable to start a transaction in the given time.` Prisma Client 6.19.3 used a
+20-connection pool with the default interactive-transaction `maxWait` of
+2,000 ms and timeout of 5,000 ms; PostgreSQL reported `max_connections=100`,
+two current-database connections, and no lock waits in the pre-load snapshot.
+This points to Prisma-side transaction acquisition queueing under load, not
+PostgreSQL exhausting its configured server connections. One hot-user
+completion request expired at 5,000 ms (5,590 ms elapsed), consistent with
+additional per-user contention. No pool or timeout settings were changed.
+
+The preceding full run incorrectly surfaced Mongo `VersionError`s as HTTP
+failures. The corrected run reports zero Mongo HTTP failures but separately
+records those side-effect errors (up to 2,799 during hot-user creation and
+2,738 during hot-user completion); this is a measurement correction, not a
+reliability improvement. PostgreSQL error rates remained high above 100
+concurrent requests. All warm-up checks passed. Distributed-user side effects
+verified for all Mongo bursts and for PostgreSQL at concurrency 100; failed
+PostgreSQL requests prevented verification at 500 and 1,000. Hot-user
+side-effect verification failed for both databases at every concurrency,
+showing shared-record counter loss/contention despite some successful HTTP
+responses. These runs do not establish full correctness parity or a
+PostgreSQL performance win.
+
+Each burst's fixtures were removed and verified; both databases returned to
+the canonical 100,000 task rows, and benchmark-owned PostgreSQL support tables
+were dropped on shutdown. Full response semantics, average/p50/p95/p99,
+successful and all-attempt latency, workflow timing, error metadata, and
+side-effect details are in
+[`api-write-load-1796717337084.json`](./results/api-write-load-1796717337084.json).
+Reports are written to the ignored `benchmarks/results/` directory.

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -18,8 +18,38 @@ const DEFAULT_BURSTS = 3;
 const REQUEST_TIMEOUT_MS = 180000;
 const DATABASES = ['mongo', 'postgres'];
 const OPERATIONS = ['create', 'complete'];
+const WORKLOADS = ['distributed-user', 'hot-user'];
 
 const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+function randomDatabaseOrder() {
+  return randomInt(2) === 0 ? ['mongo', 'postgres'] : ['postgres', 'mongo'];
+}
+
+function decodeSideEffectError(value) {
+  if (!value) return null;
+  try {
+    return JSON.parse(Buffer.from(value, 'base64').toString('utf8'));
+  } catch (error) {
+    return { name: 'InvalidSideEffectErrorHeader', message: error.message };
+  }
+}
+
+function classifyErrorType(code, detail) {
+  const message = `${detail?.message ?? ''} ${detail?.meta?.error ?? ''}`;
+  if (code === 'P2028') {
+    if (message.includes('Unable to start a transaction in the given time')) {
+      return 'P2028_TRANSACTION_ACQUISITION_WAIT';
+    }
+    if (message.includes('Transaction already closed') ||
+        message.includes('expired transaction') ||
+        message.includes('timeout for this transaction')) {
+      return 'P2028_TRANSACTION_EXPIRED';
+    }
+    return 'P2028_OTHER';
+  }
+  return detail?.name ?? code;
+}
 
 function hashFile(filePath) {
   return new Promise((resolve, reject) => {
@@ -85,12 +115,18 @@ function request(port, { method = 'GET', pathname, headers = {}, body } = {}) {
           latencyMilliseconds: performance.now() - startedAt,
           workflowMilliseconds: Number.isFinite(workflowTime) ? workflowTime : null,
           errorCode: res.headers['x-benchmark-error-code'] ?? null,
+          sideEffectError: decodeSideEffectError(
+            res.headers['x-benchmark-side-effect-error']
+          ),
           body: responseBody
         });
       });
     });
     req.setTimeout(REQUEST_TIMEOUT_MS, () => req.destroy(new Error('request timed out')));
-    req.once('error', reject);
+    req.once('error', error => {
+      error.latencyMilliseconds = performance.now() - startedAt;
+      reject(error);
+    });
     if (bodyText !== undefined) req.write(bodyText);
     req.end();
   });
@@ -164,11 +200,11 @@ function summarize(values) {
   };
 }
 
-async function setupFixtures(server, operation, runId, count) {
+async function setupFixtures(server, operation, runId, count, workload) {
   const result = await request(server.port, {
     method: 'POST',
     pathname: '/__benchmark/fixtures',
-    body: { operation, runId, count }
+    body: { operation, runId, count, workload }
   });
   if (result.statusCode !== 200 || result.body?.users?.length !== count) {
     throw new Error(`${server.database} fixture setup failed: HTTP ${result.statusCode}`);
@@ -176,9 +212,9 @@ async function setupFixtures(server, operation, runId, count) {
   return result.body;
 }
 
-async function verifyFixtures(server, operation, runId, count) {
+async function verifyFixtures(server, operation, workload, runId, count) {
   const result = await request(server.port, {
-    pathname: `/__benchmark/verify/${operation}/${runId}/${count}`
+    pathname: `/__benchmark/verify/${operation}/${workload}/${runId}/${count}`
   });
   if (result.statusCode !== 200) {
     throw new Error(
@@ -239,7 +275,7 @@ function requestSemantic(operation, response) {
   };
 }
 
-async function runBurst(server, operation, fixture, sourceTasks) {
+async function runBurst(server, operation, workload, fixture, sourceTasks) {
   const startedAt = performance.now();
   const results = await Promise.allSettled(fixture.users.map((userId, index) => {
     if (operation === 'create') {
@@ -258,21 +294,47 @@ async function runBurst(server, operation, fixture, sourceTasks) {
   }));
   const durationMilliseconds = performance.now() - startedAt;
   const latencies = [];
+  const allAttemptLatencies = [];
+  const errorLatencies = [];
   const workflowTimes = [];
   const errors = [];
   const errorCodeCounts = {};
+  const errorDetails = {};
+  const errorTypeCounts = {};
+  const errorTypeDetails = {};
+  const sideEffectErrorCounts = {};
+  const sideEffectErrorDetails = {};
   const semantics = [];
-  const countErrorCode = code => {
+  const countErrorCode = (code, detail) => {
     errorCodeCounts[code] = (errorCodeCounts[code] ?? 0) + 1;
+    if (detail && !errorDetails[code]) errorDetails[code] = detail;
+    const type = classifyErrorType(code, detail);
+    errorTypeCounts[type] = (errorTypeCounts[type] ?? 0) + 1;
+    if (detail && !errorTypeDetails[type]) errorTypeDetails[type] = detail;
+  };
+  const countSideEffectError = detail => {
+    const type = detail.name ?? detail.code ?? 'UNKNOWN';
+    sideEffectErrorCounts[type] = (sideEffectErrorCounts[type] ?? 0) + 1;
+    if (!sideEffectErrorDetails[type]) sideEffectErrorDetails[type] = detail;
   };
   for (let index = 0; index < results.length; index += 1) {
     const result = results[index];
     if (result.status === 'rejected') {
       errors.push(result.reason.message);
-      countErrorCode('REQUEST_ERROR');
+      const requestLatency = result.reason.latencyMilliseconds;
+      if (Number.isFinite(requestLatency)) {
+        allAttemptLatencies.push(requestLatency);
+        errorLatencies.push(requestLatency);
+      }
+      countErrorCode('REQUEST_ERROR', {
+        message: result.reason.message,
+        code: result.reason.code ?? null
+      });
       continue;
     }
     const response = result.value;
+    allAttemptLatencies.push(response.latencyMilliseconds);
+    if (response.sideEffectError) countSideEffectError(response.sideEffectError);
     let isValid = requestIsValid(operation, response);
     if (isValid && operation === 'create') {
       const actual = response.body;
@@ -295,46 +357,63 @@ async function runBurst(server, operation, fixture, sourceTasks) {
         task.category === sourceTasks[index].category &&
         task.dueTime === sourceTasks[index].dueTime;
     }
+    if (isValid && response.workflowMilliseconds === null) {
+      isValid = false;
+      response.errorCode = 'MISSING_WORKFLOW_HEADER';
+    }
     if (!isValid) {
       errors.push(`HTTP ${response.statusCode}: ${JSON.stringify(response.body).slice(0, 180)}`);
-      countErrorCode(response.errorCode ??
+      errorLatencies.push(response.latencyMilliseconds);
+      const errorCode = response.errorCode ??
         (response.statusCode < 200 || response.statusCode >= 300
           ? `HTTP_${response.statusCode}`
-          : 'SEMANTIC_MISMATCH'));
+          : 'SEMANTIC_MISMATCH');
+      countErrorCode(errorCode, response.body?.error ?? {
+        message: response.body?.message ?? 'Response did not match expected task semantics',
+        statusCode: response.statusCode
+      });
       continue;
     }
     latencies.push(response.latencyMilliseconds);
     semantics.push(requestSemantic(operation, response));
-    if (response.workflowMilliseconds === null) {
-      errors.push('Successful response did not include database workflow timing');
-      countErrorCode('MISSING_WORKFLOW_HEADER');
-    } else {
-      workflowTimes.push(response.workflowMilliseconds);
-    }
+    workflowTimes.push(response.workflowMilliseconds);
   }
 
   return {
+    workload,
     concurrency: fixture.users.length,
     requests: fixture.users.length,
     durationMilliseconds,
     throughputRequestsPerSecond: fixture.users.length / (durationMilliseconds / 1000),
+    attemptedRequestsPerSecond: fixture.users.length / (durationMilliseconds / 1000),
     successfulResponseCount: latencies.length,
     successfulRequestsPerSecond: latencies.length / (durationMilliseconds / 1000),
     workflowSampleCount: workflowTimes.length,
     errorCount: errors.length,
     errorRatePercent: errors.length / fixture.users.length * 100,
     errorCodeCounts,
+    errorDetails,
+    errorTypeCounts,
+    errorTypeDetails,
+    sideEffectErrorCounts,
+    sideEffectErrorDetails,
     errors: errors.slice(0, 10),
     apiLatencyMilliseconds: summarize(latencies),
+    allAttemptLatencyMilliseconds: summarize(allAttemptLatencies),
+    errorLatencyMilliseconds: summarize(errorLatencies),
     ormBusinessWorkflowMilliseconds: summarize(workflowTimes),
     semanticSha256: createHash('sha256').update(JSON.stringify(semantics)).digest('hex'),
     apiLatencySamples: latencies,
+    allAttemptLatencySamples: allAttemptLatencies,
+    errorLatencySamples: errorLatencies,
     workflowTimeSamples: workflowTimes
   };
 }
 
 function aggregateBursts(bursts) {
   const apiLatencySamples = bursts.flatMap(burst => burst.apiLatencySamples);
+  const allAttemptLatencySamples = bursts.flatMap(burst => burst.allAttemptLatencySamples);
+  const errorLatencySamples = bursts.flatMap(burst => burst.errorLatencySamples);
   const workflowTimeSamples = bursts.flatMap(burst => burst.workflowTimeSamples);
   const requests = bursts.reduce((total, burst) => total + burst.requests, 0);
   const successfulResponseCount = bursts.reduce((total, burst) => total + burst.successfulResponseCount, 0);
@@ -342,15 +421,37 @@ function aggregateBursts(bursts) {
   const durationMilliseconds = bursts.reduce((total, burst) => total + burst.durationMilliseconds, 0);
   const errorCount = bursts.reduce((total, burst) => total + burst.errorCount, 0);
   const errorCodeCounts = {};
+  const errorDetails = {};
+  const errorTypeCounts = {};
+  const errorTypeDetails = {};
+  const sideEffectErrorCounts = {};
+  const sideEffectErrorDetails = {};
   for (const burst of bursts) {
     for (const [code, count] of Object.entries(burst.errorCodeCounts)) {
       errorCodeCounts[code] = (errorCodeCounts[code] ?? 0) + count;
+    }
+    for (const [code, details] of Object.entries(burst.errorDetails)) {
+      if (!errorDetails[code]) errorDetails[code] = details;
+    }
+    for (const [type, count] of Object.entries(burst.errorTypeCounts)) {
+      errorTypeCounts[type] = (errorTypeCounts[type] ?? 0) + count;
+    }
+    for (const [type, details] of Object.entries(burst.errorTypeDetails)) {
+      if (!errorTypeDetails[type]) errorTypeDetails[type] = details;
+    }
+    for (const [type, count] of Object.entries(burst.sideEffectErrorCounts)) {
+      sideEffectErrorCounts[type] = (sideEffectErrorCounts[type] ?? 0) + count;
+    }
+    for (const [type, details] of Object.entries(burst.sideEffectErrorDetails)) {
+      if (!sideEffectErrorDetails[type]) sideEffectErrorDetails[type] = details;
     }
   }
   return {
     concurrency: bursts[0].concurrency,
     bursts: bursts.map(({
       apiLatencySamples: _apiLatencySamples,
+      allAttemptLatencySamples: _allAttemptLatencySamples,
+      errorLatencySamples: _errorLatencySamples,
       workflowTimeSamples: _workflowTimeSamples,
       ...burst
     }) => burst),
@@ -360,32 +461,58 @@ function aggregateBursts(bursts) {
     workflowSampleCount,
     durationMilliseconds,
     throughputRequestsPerSecond: requests / (durationMilliseconds / 1000),
+    attemptedRequestsPerSecond: requests / (durationMilliseconds / 1000),
     errorCount,
     errorRatePercent: errorCount / requests * 100,
     errorCodeCounts,
+    errorDetails,
+    errorTypeCounts,
+    errorTypeDetails,
+    sideEffectErrorCounts,
+    sideEffectErrorDetails,
     apiLatencyMilliseconds: summarize(apiLatencySamples),
+    allAttemptLatencyMilliseconds: summarize(allAttemptLatencySamples),
+    errorLatencyMilliseconds: summarize(errorLatencySamples),
     ormBusinessWorkflowMilliseconds: summarize(workflowTimeSamples)
   };
 }
 
-async function warmupOperation(servers, operation, activeFixtures) {
+async function warmupOperation(servers, operation, workload, activeFixtures) {
   const runId = randomBytes(6).toString('hex');
   const sourceTasks = [];
   for await (const batch of readTaskBatches(1)) sourceTasks.push(...batch);
   const fixtures = {};
-  const setupOrder = operation === 'create' ? ['mongo', 'postgres'] : ['postgres', 'mongo'];
+  const setupOrder = randomDatabaseOrder();
   for (const database of setupOrder) {
     activeFixtures.push({ database, runId });
-    fixtures[database] = await setupFixtures(servers[database], operation, runId, 1);
+    fixtures[database] = await setupFixtures(
+      servers[database],
+      operation,
+      runId,
+      1,
+      workload
+    );
   }
   const results = {};
-  const requestOrder = operation === 'create' ? ['mongo', 'postgres'] : ['postgres', 'mongo'];
+  const requestOrder = randomDatabaseOrder();
   for (const database of requestOrder) {
-    results[database] = await runBurst(servers[database], operation, fixtures[database], sourceTasks);
+    results[database] = await runBurst(
+      servers[database],
+      operation,
+      workload,
+      fixtures[database],
+      sourceTasks
+    );
   }
   const verification = {};
   for (const database of DATABASES) {
-    verification[database] = await verifyFixtures(servers[database], operation, runId, 1);
+    verification[database] = await verifyFixtures(
+      servers[database],
+      operation,
+      workload,
+      runId,
+      1
+    );
   }
   for (const database of DATABASES) {
     await cleanupFixtures(servers[database], runId);
@@ -417,96 +544,114 @@ async function run() {
   const warmupVerification = {};
   let shutdownError;
   let baselineTaskRows;
+  let databaseDiagnostics;
 
   try {
     for (const database of DATABASES) servers[database] = await startServer(database);
     baselineTaskRows = {};
+    databaseDiagnostics = {};
     for (const database of DATABASES) {
       const health = await request(servers[database].port, { pathname: '/__benchmark/health' });
       if (health.statusCode !== 200 || health.body?.baselineTaskRows !== settings.rowCount) {
         throw new Error(`${database} did not start with the expected canonical task dataset`);
       }
       baselineTaskRows[database] = health.body.baselineTaskRows;
+      const diagnostics = await request(servers[database].port, {
+        pathname: '/__benchmark/diagnostics'
+      });
+      if (diagnostics.statusCode !== 200) {
+        throw new Error(`${database} benchmark diagnostics failed`);
+      }
+      databaseDiagnostics[database] = diagnostics.body;
     }
 
     for (const operation of OPERATIONS) {
-      warmupVerification[operation] = await warmupOperation(servers, operation, activeFixtures);
-      for (let levelIndex = 0; levelIndex < levels.length; levelIndex += 1) {
-        const concurrency = levels[levelIndex];
-        const bursts = { mongo: [], postgres: [] };
-        const sideEffectVerification = { mongo: [], postgres: [] };
-        const responseSemanticEquivalent = [];
-        for (let burstIndex = 0; burstIndex < burstsPerConcurrency; burstIndex += 1) {
-          const runId = randomBytes(6).toString('hex');
-          const sourceTasks = [];
-          for await (const batch of readTaskBatches(concurrency)) sourceTasks.push(...batch);
-          const fixtures = {};
-          const setupOrder = (levelIndex + burstIndex) % 2 === 0
-            ? ['mongo', 'postgres']
-            : ['postgres', 'mongo'];
-          for (const database of setupOrder) {
-            activeFixtures.push({ database, runId });
-            fixtures[database] = await setupFixtures(
-              servers[database],
-              operation,
-              runId,
-              concurrency
-            );
-          }
-
-          const requestOrder = (levelIndex + burstIndex) % 2 === 0
-            ? ['mongo', 'postgres']
-            : ['postgres', 'mongo'];
-          for (const database of requestOrder) {
-            const result = await runBurst(
-              servers[database],
-              operation,
-              fixtures[database],
-              sourceTasks
-            );
-            bursts[database].push(result);
-            console.log(`${database} ${operation} concurrency=${concurrency} burst=${burstIndex + 1}: ` +
-              `api avg=${result.apiLatencyMilliseconds?.average?.toFixed(2) ?? 'n/a'}ms, ` +
-              `workflow avg=${result.ormBusinessWorkflowMilliseconds?.average?.toFixed(2) ?? 'n/a'}ms, ` +
-              `errors=${result.errorCount}/${result.requests}`);
-          }
-
-          for (const database of DATABASES) {
-            sideEffectVerification[database].push(await verifyFixtures(
-              servers[database],
-              operation,
-              runId,
-              concurrency
-            ));
-          }
-          const mongoBurst = bursts.mongo[bursts.mongo.length - 1];
-          const postgresBurst = bursts.postgres[bursts.postgres.length - 1];
-          responseSemanticEquivalent.push(
-            mongoBurst.errorCount === 0 &&
-            postgresBurst.errorCount === 0 &&
-            mongoBurst.semanticSha256 === postgresBurst.semanticSha256
-          );
-
-          for (const database of DATABASES) {
-            await cleanupFixtures(servers[database], runId);
-            const activeIndex = activeFixtures.findIndex(item =>
-              item.database === database && item.runId === runId
-            );
-            if (activeIndex >= 0) activeFixtures.splice(activeIndex, 1);
-          }
-
-        }
-        measurements.push({
+      for (const workload of WORKLOADS) {
+        warmupVerification[`${operation}:${workload}`] = await warmupOperation(
+          servers,
           operation,
-          route: operation === 'create' ? 'POST /api/tasks' : 'PATCH /api/tasks/:id/toggle',
-          concurrency,
-          responseSemanticEquivalent,
-          sideEffectVerification,
-          measurements: {
-            mongo: aggregateBursts(bursts.mongo),
-            postgres: aggregateBursts(bursts.postgres)
+          workload,
+          activeFixtures
+        );
+        for (let levelIndex = 0; levelIndex < levels.length; levelIndex += 1) {
+          const concurrency = levels[levelIndex];
+          const bursts = { mongo: [], postgres: [] };
+          const sideEffectVerification = { mongo: [], postgres: [] };
+          const responseSemanticEquivalent = [];
+          for (let burstIndex = 0; burstIndex < burstsPerConcurrency; burstIndex += 1) {
+            const runId = randomBytes(6).toString('hex');
+            const sourceTasks = [];
+            for await (const batch of readTaskBatches(concurrency)) sourceTasks.push(...batch);
+            const fixtures = {};
+            const setupOrder = randomDatabaseOrder();
+            for (const database of setupOrder) {
+              activeFixtures.push({ database, runId });
+              fixtures[database] = await setupFixtures(
+                servers[database],
+                operation,
+                runId,
+                concurrency,
+                workload
+              );
+            }
+
+            const requestOrder = randomDatabaseOrder();
+            for (const database of requestOrder) {
+              const result = await runBurst(
+                servers[database],
+                operation,
+                workload,
+                fixtures[database],
+                sourceTasks
+              );
+              result.setupOrder = setupOrder;
+              result.requestOrder = requestOrder;
+              bursts[database].push(result);
+              console.log(`${database} ${operation} workload=${workload} ` +
+                `concurrency=${concurrency} burst=${burstIndex + 1}: ` +
+                `api avg=${result.apiLatencyMilliseconds?.average?.toFixed(2) ?? 'n/a'}ms, ` +
+                `workflow avg=${result.ormBusinessWorkflowMilliseconds?.average?.toFixed(2) ?? 'n/a'}ms, ` +
+                `errors=${result.errorCount}/${result.requests}`);
+            }
+
+            for (const database of DATABASES) {
+              sideEffectVerification[database].push(await verifyFixtures(
+                servers[database],
+                operation,
+                workload,
+                runId,
+                concurrency
+              ));
+            }
+            const mongoBurst = bursts.mongo[bursts.mongo.length - 1];
+            const postgresBurst = bursts.postgres[bursts.postgres.length - 1];
+            responseSemanticEquivalent.push(
+              mongoBurst.errorCount === 0 &&
+              postgresBurst.errorCount === 0 &&
+              mongoBurst.semanticSha256 === postgresBurst.semanticSha256
+            );
+
+            for (const database of DATABASES) {
+              await cleanupFixtures(servers[database], runId);
+              const activeIndex = activeFixtures.findIndex(item =>
+                item.database === database && item.runId === runId
+              );
+              if (activeIndex >= 0) activeFixtures.splice(activeIndex, 1);
+            }
           }
-        });
+          measurements.push({
+            operation,
+            workload,
+            route: operation === 'create' ? 'POST /api/tasks' : 'PATCH /api/tasks/:id/toggle',
+            concurrency,
+            responseSemanticEquivalent,
+            sideEffectVerification,
+            measurements: {
+              mongo: aggregateBursts(bursts.mongo),
+              postgres: aggregateBursts(bursts.postgres)
+            }
+          });
+        }
       }
     }
 
@@ -555,24 +700,31 @@ async function run() {
       asOf: settings.asOf.toISOString(),
       canonicalDatasetSha256: await hashFile(DATASET_PATH),
       baselineTaskRows,
-      fixtureTaskTemplatesPerBurst: 'first N rows of the canonical dataset, copied to unique test users'
+      fixtureTaskTemplatesPerBurst: 'first N rows of the canonical dataset; owners are unique or shared according to workload'
     },
+    databaseDiagnostics,
     methodology: {
       connectionPoolSizePerDatabase: 20,
-      warmupRequestsPerDatabasePerOperation: 1,
+      warmupRequestsPerDatabasePerOperationAndWorkload: 1,
       burstsPerConcurrency,
       concurrencyLevels: levels,
-      order: 'MongoDB/PostgreSQL setup and request order alternates by burst',
+      workloads: {
+        'distributed-user': 'one distinct fixture user per request',
+        'hot-user': 'all concurrent requests share one fixture user'
+      },
+      order: 'MongoDB/PostgreSQL setup and request orders are randomized independently for each burst',
       auth: 'Clerk is bypassed only in loopback-only benchmark adapters; production routes are unchanged',
-      apiLatency: 'Client wall time from HTTP request start through complete response body',
+      apiLatency: 'Client wall time from HTTP request start through complete response body; successful-response percentiles and all-attempt percentiles are reported separately',
       databaseWorkflowLatency: 'Server-side ORM/business workflow time, including related writes and PostgreSQL transaction commit; not isolated SQL execution time',
+      reliability: 'Failed request counts, rates, codes, metadata, and failure latency are preserved; attempted and successful request rates are reported separately',
       operations: {
         create: 'Task insert plus user statistics and productivity updates',
         complete: 'Toggle existing task plus statistics, productivity, completion streak, badges, and completion-time records'
       },
       warmupSideEffectVerification: warmupVerification,
       behaviorNotes: [
-        'The legacy MongoDB productivity helper stores scores in the current week, while the Prisma helper uses the task due-date week. Each backend is seeded in its own corresponding week; per-user weekday totals/completions are checked, but the week bucket is not asserted equivalent for off-week tasks.',
+        'For parity, both isolated adapters record productivity in the current week (the legacy helper and dashboard API use that bucket); the production Prisma helper still keys writes by task due-date week, so this benchmark-only correction does not change application code.',
+        'The isolated MongoDB adapter writes equivalent dailyStats fields through the cast Mongoose subdocument. The production stats helper pushes a plain object and mutates that original object, leaving first-write daily counters at zero; this production helper was not changed.',
         'The isolated PostgreSQL benchmark tasks.id column is CHAR(24), so the adapter supplies opaque 24-hex IDs instead of Prisma CUID defaults. Production routes/schema were not changed.'
       ],
       datasetIsolation: 'Temporary users/tasks/support tables are created only in the isolated benchmark databases and verified/removed after each burst'
