@@ -69,3 +69,30 @@ iterations excluded; reports contain average, p50, p95, and p99. Result files
 are written under `benchmarks/results/` and are not committed.
 
 Never point benchmark variables at an application or production database.
+
+## Concurrent API task-list benchmark
+
+`node benchmarks/apiLoad.js` exercises the existing `GET /api/tasks` database
+query and response shape against both isolated benchmark databases. It binds
+temporary adapters to loopback only, fixes the test identity to
+`bench-user-001`, and bypasses Clerk only inside those adapters; it does not
+change the production API or read the application `.env` files.
+
+The harness first compares the full task-list results, then sends three
+simultaneous bursts of 100, 500, and 1,000 requests to each backend. Requests
+in each burst equal the concurrency. It reports
+HTTP latency, database query-call round-trip time, throughput, errors, payload
+bytes, and a semantic result digest. Database timing includes ORM/driver
+transfer and decoding, not just server-side SQL execution. Each concurrency
+level combines three separate bursts; this is still a short local load test,
+not a long-duration steady-state capacity test.
+
+The canonical user has 20,000 tasks, which makes the 1,000-concurrent-request
+full-response test too resource-intensive for this local setup. The harness
+therefore creates a temporary separate API test user with 100 rows copied from
+the canonical dataset in each isolated database. It exercises the same
+unpaginated route and serializer, and removes the fixture afterward, verifying
+that each database returns to exactly 100,000 rows. This measures the API under
+concurrency for a 100-task user; it is not a full-size, 20,000-row-per-response
+stress test. Run only against the isolated local benchmark services. Results
+are saved under the ignored `benchmarks/results/` directory.
