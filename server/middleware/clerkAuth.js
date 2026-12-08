@@ -9,11 +9,6 @@ export const clerkAuth = async (req, res, next) => {
       return res.status(401).json({ message: 'No token provided' });
     }
     
-    if (!CLERK_SECRET_KEY) {
-      console.error('CLERK_SECRET_KEY is not set');
-      return res.status(500).json({ message: 'Server configuration error' });
-    }
-
     const secretKey = process.env.CLERK_SECRET_KEY;
     if (!secretKey) {
       console.error('CLERK_SECRET_KEY is not set');
