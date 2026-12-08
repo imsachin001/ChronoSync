@@ -24,7 +24,9 @@
     "benchmark:index-comparison": "node benchmarks/run.js --suite=index-comparison --databases=mongo",
     "benchmark:postgres:plans": "node benchmarks/postgresPlans.js",
     "benchmark:postgres:optimize": "node benchmarks/optimizePostgres.js",
-    "benchmark:postgres:verify": "node benchmarks/verifyPostgresEquivalence.js"
+    "benchmark:postgres:verify": "node benchmarks/verifyPostgresEquivalence.js",
+    "benchmark:api-writes": "node benchmarks/apiWriteLoad.js",
+    "benchmark:api-writes:smoke": "node benchmarks/apiWriteLoad.js --smoke"
   },
   "dependencies": {
     "@clerk/backend": "^2.6.3",

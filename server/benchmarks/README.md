@@ -96,3 +96,64 @@ that each database returns to exactly 100,000 rows. This measures the API under
 concurrency for a 100-task user; it is not a full-size, 20,000-row-per-response
 stress test. Run only against the isolated local benchmark services. Results
 are saved under the ignored `benchmarks/results/` directory.
+
+## Concurrent task write benchmark
+
+Run `npm run benchmark:api-writes` against the isolated services. A bounded
+smoke test is available with `npm run benchmark:api-writes:smoke`. The full
+run warms each operation once, then performs three bursts each at 100, 500, and
+1,000 concurrent requests for task creation and completion. It exercises
+`POST /api/tasks` and the existing completion route
+`PATCH /api/tasks/:id/toggle`; production routes and database configuration
+are not modified.
+
+Every request gets a unique test user. Create requests use task fields from
+the canonical dataset; completion requests use temporary incomplete copies of
+canonical tasks. The harness verifies task responses and checks user stats,
+productivity scores, completion streaks, badges, and completion-time records.
+It reports task-result semantic equivalence, per-side-effect verification,
+API latency, ORM/business-workflow latency (including PostgreSQL transaction
+commit), throughput, and error rate. Workflow time is not raw SQL execution
+time.
+
+The test fixtures are removed after each burst. The server verifies that each
+isolated database still has exactly the canonical task count before shutting
+down. PostgreSQL support tables are temporary; pre-existing empty MongoDB
+support collections are retained, and any newly created benchmark collections
+are dropped on clean shutdown. Use only the isolated local benchmark services.
+
+Two implementation differences are recorded rather than hidden: the isolated
+PostgreSQL benchmark table currently stores task IDs in `CHAR(24)`, so its
+loopback adapter supplies opaque 24-hex IDs instead of Prisma's CUID default;
+the legacy MongoDB productivity helper uses the current-week score row while
+the Prisma helper uses the task's due-date week. Per-day score totals are
+verified, but week keys are not treated as equivalent for off-week tasks.
+The side-effect verifier also detects that the legacy MongoDB stats helper
+leaves the per-day `dailyStats` counters at zero even while aggregate counters
+change; the Prisma workflow updates those daily counters. This is reported as
+an existing behavior difference, not changed by the benchmark.
+Side-effect failures are preserved in the JSON report and are not counted as
+successful result equivalence. Reports are written to the ignored
+`benchmarks/results/` directory.
+
+The latest full run used the canonical 100,000-task dataset, Node 23.5.0, and
+20 connections per database. PostgreSQL returned Prisma `P2028` transaction
+start timeouts under load; PostgreSQL API p95 below is computed over successful
+responses only, with failed requests shown separately. Successful throughput
+is used here so failed attempts do not inflate RPS.
+
+| Workflow | Concurrency | Mongo API p95 / successful RPS | PostgreSQL API p95 / successful RPS | PostgreSQL errors |
+|---|---:|---:|---:|---:|
+| Create | 100 | 1,178 ms / 95.80 | 1,050 ms / 102.90 | 0% |
+| Create | 500 | 5,826 ms / 93.17 | 2,658 ms / 85.79 | 52.73% |
+| Create | 1,000 | 8,708 ms / 115.27 | 3,240 ms / 64.22 | 78.33% |
+| Complete | 100 | 2,247 ms / 50.30 | 2,667 ms / 34.51 | 14.33% |
+| Complete | 500 | 9,297 ms / 57.16 | 4,215 ms / 35.65 | 74.00% |
+| Complete | 1,000 | 22,508 ms / 49.77 | 7,814 ms / 24.17 | 86.27% |
+
+These are local benchmark observations, not a claim that one database is
+universally faster: PostgreSQL had transaction errors for completion at
+100-concurrency and for both workflows at 500 and 1,000; MongoDB's per-day
+stats verification failed. Full average,
+p50, p95, p99, workflow timings, error counts, and verification details are in
+the generated JSON report.
