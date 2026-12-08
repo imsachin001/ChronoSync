@@ -328,7 +328,7 @@ Configure PostgreSQL and apply the checked-in migration:
 Copy-Item .env.postgres.example .env.postgres
 Copy-Item benchmarks\.env.benchmark.example benchmarks\.env.benchmark
 docker compose --env-file benchmarks\.env.benchmark -f benchmarks\docker-compose.yml up -d postgres-benchmark
-docker compose --env-file benchmarks\.env.benchmark -f benchmarks\docker-compose.yml exec postgres-benchmark createdb -U chrono_benchmark -d chronosync_benchmark chronosync_app
+docker compose --env-file benchmarks\.env.benchmark -f benchmarks\docker-compose.yml exec postgres-benchmark psql -U chrono_benchmark -d chronosync_benchmark -c "CREATE DATABASE chronosync_app;"
 npm run db:migrate:deploy
 ```
 
