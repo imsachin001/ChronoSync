@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { FiCalendar, FiClock, FiEdit, FiTrash, FiFilter } from 'react-icons/fi';
-import { useAuth } from '@clerk/clerk-react';
+import { useAuth } from '../../../context/AuthContext';
 import BadgeNotification from '../../../components/Badge/BadgeNotification';
 import { createApi } from '../../../utils/api';
 import './TaskList.css';
 
 const TaskList = ({ searchQuery, selectedFilter, selectedPriority, onTaskUpdate }) => {
-  const { getToken, isSignedIn } = useAuth();
+  const { getToken } = useAuth();
   const [tasks, setTasks] = useState([]);
   const api = createApi(getToken);
   const [loading, setLoading] = useState(true);
@@ -15,10 +15,8 @@ const TaskList = ({ searchQuery, selectedFilter, selectedPriority, onTaskUpdate 
   const [badgeNotification, setBadgeNotification] = useState({ isVisible: false, badge: null });
 
   useEffect(() => {
-    if (isSignedIn) {
-      fetchTasks();
-    }
-  }, [isSignedIn]);
+    fetchTasks();
+  }, []);
 
   // Listen for task updates from other components
   useEffect(() => {
@@ -31,7 +29,7 @@ const TaskList = ({ searchQuery, selectedFilter, selectedPriority, onTaskUpdate 
     return () => {
       window.removeEventListener('taskUpdate', handleTaskUpdate);
     };
-  }, [isSignedIn]);
+  }, []);
 
   useEffect(() => {
     filterTasks();

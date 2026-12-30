@@ -1,49 +1,14 @@
+import { reserveDemo, demoLimit } from '../middleware/demo.js';
 import express from 'express';
 import { prisma } from '../config/prisma.js';
 import { serializeNote } from '../utils/apiSerializers.js';
-import { verifyToken } from '@clerk/backend';
 import dotenv from 'dotenv';
 
 dotenv.config();
 
 const router = express.Router();
 
-// ---------------------------
-// Middleware: verify Clerk token
-// ---------------------------
-const verifyTokenMiddleware = async (req, res, next) => {
-  try {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.split(' ')[1];
-    
-    if (!token) {
-      return res.status(401).json({ message: 'No token provided' });
-    }
-
-    const CLERK_SECRET_KEY = process.env.CLERK_SECRET_KEY;
-    if (!CLERK_SECRET_KEY) {
-      console.error('CLERK_SECRET_KEY is not set');
-      return res.status(500).json({ message: 'Server configuration error' });
-    }
-
-    const payload = await verifyToken(token, {
-      secretKey: CLERK_SECRET_KEY,
-    });
-
-    req.userId = payload.sub;
-    next();
-  } catch (error) {
-    console.error('Clerk token validation failed:', error);
-    res.status(401).json({ message: 'Invalid token' });
-  }
-};
-
-
-
-// ---------------------------
-// POST /notes -> Create Note
-// ---------------------------
-router.post('/', verifyTokenMiddleware, async (req, res) => {
+router.post('/', async (req, res) => {
   try {
     const {
       title,
@@ -63,18 +28,21 @@ router.post('/', verifyTokenMiddleware, async (req, res) => {
     const reminderDate = reminder ? new Date(reminder) : null;
     console.log('Parsed reminder date:', reminderDate);
 
-    const note = await prisma.note.create({
-      data: {
-        title: title ?? '',
-        content,
-        pinned: pinned ?? false,
-        archived: archived ?? false,
-        trashed: trashed ?? false,
-        tags: tags ?? [],
-        reminder: reminderDate,
-        user: req.userId
-      }
+    const data = {
+      title: title ?? '',
+      content,
+      pinned: pinned ?? false,
+      archived: archived ?? false,
+      trashed: trashed ?? false,
+      tags: tags ?? [],
+      reminder: reminderDate,
+      user: req.userId
+    };
+    const note = await prisma.$transaction(async tx => {
+      if (!await reserveDemo(req, tx, 'demoNotes')) return null;
+      return tx.note.create({ data });
     });
+    if (!note) return demoLimit(res);
     console.log('Note saved:', { id: note.id, reminder: note.reminder });
     res.status(201).json(serializeNote(note));
   } catch (error) {
@@ -87,7 +55,7 @@ router.post('/', verifyTokenMiddleware, async (req, res) => {
 // ---------------------------
 // GET /notes -> Fetch All Notes for User
 // ---------------------------
-router.get('/', verifyTokenMiddleware, async (req, res) => {
+router.get('/', async (req, res) => {
   try {
     const notes = await prisma.note.findMany({ where: { user: req.userId }, orderBy: { updatedAt: 'desc' } });
     res.json(notes.map(serializeNote));
@@ -98,7 +66,7 @@ router.get('/', verifyTokenMiddleware, async (req, res) => {
 });
 
 // PATCH /notes/:id -> Update Note
-router.patch('/:id', verifyTokenMiddleware, async (req, res) => {
+router.patch('/:id', async (req, res) => {
   try {
     const updateData = { ...req.body, updatedAt: new Date() };
     if (updateData.reminder) {
@@ -129,7 +97,7 @@ router.patch('/:id', verifyTokenMiddleware, async (req, res) => {
 // ---------------------------
 // PATCH /notes/:id/toggle-pin -> Toggle pinned
 // ---------------------------
-router.patch('/:id/toggle-pin', verifyTokenMiddleware, async (req, res) => {
+router.patch('/:id/toggle-pin', async (req, res) => {
   try {
     const note = await prisma.note.findFirst({ where: { id: req.params.id, user: req.userId } });
     if (!note) return res.status(404).json({ message: 'Note not found' });
@@ -149,7 +117,7 @@ router.patch('/:id/toggle-pin', verifyTokenMiddleware, async (req, res) => {
 // ---------------------------
 // PATCH /notes/:id/archive -> Toggle archived
 // ---------------------------
-router.patch('/:id/archive', verifyTokenMiddleware, async (req, res) => {
+router.patch('/:id/archive', async (req, res) => {
   try {
     const note = await prisma.note.updateMany({ where: { id: req.params.id, user: req.userId }, data: { archived: true } });
     if (!note.count) return res.status(404).json({ message: 'Note not found' });
@@ -163,7 +131,7 @@ router.patch('/:id/archive', verifyTokenMiddleware, async (req, res) => {
 // ---------------------------
 // PATCH /notes/:id/unarchive -> Unarchive Note
 // ---------------------------
-router.patch('/:id/unarchive', verifyTokenMiddleware, async (req, res) => {
+router.patch('/:id/unarchive', async (req, res) => {
   try {
     const note = await prisma.note.updateMany({ where: { id: req.params.id, user: req.userId }, data: { archived: false } });
     if (!note.count) return res.status(404).json({ message: 'Note not found' });
@@ -177,7 +145,7 @@ router.patch('/:id/unarchive', verifyTokenMiddleware, async (req, res) => {
 // ---------------------------
 // PATCH /notes/:id/trash -> Toggle trashed
 // ---------------------------
-router.patch('/:id/trash', verifyTokenMiddleware, async (req, res) => {
+router.patch('/:id/trash', async (req, res) => {
   try {
     const note = await prisma.note.findFirst({ where: { id: req.params.id, user: req.userId } });
     if (!note) return res.status(404).json({ message: 'Note not found' });
@@ -197,7 +165,7 @@ router.patch('/:id/trash', verifyTokenMiddleware, async (req, res) => {
 // ---------------------------
 // DELETE /notes/:id -> Permanently Delete Note
 // ---------------------------
-router.delete('/:id', verifyTokenMiddleware, async (req, res) => {
+router.delete('/:id', async (req, res) => {
   try {
     const note = await prisma.note.deleteMany({ where: { id: req.params.id, user: req.userId } });
     if (!note.count) return res.status(404).json({ message: 'Note not found' });

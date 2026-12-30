@@ -17,7 +17,7 @@ const QUICK_PROMPTS = [
 ];
 
 const AiScheduler = () => {
-  const { isAuthenticated, getToken } = useAuth();
+  const { isAuthenticated, isDemo, getToken } = useAuth();
   const api = createApi(getToken);
 
   const [prompt, setPrompt]             = useState('');
@@ -64,7 +64,7 @@ const AiScheduler = () => {
 
   // ── Task fetching ────────────────────────────────────────────────────────────
   const fetchTasks = async () => {
-    if (!isAuthenticated) return [];
+    if (!isAuthenticated && !isDemo) return [];
     try {
       const data = await api.getTasks();
       const arr  = Array.isArray(data) ? data : [];
@@ -122,6 +122,7 @@ const AiScheduler = () => {
         body:    JSON.stringify({ prompt: trimmed, taskIds, conversationHistory: historySnapshot }),
       });
 
+      if (isDemo) window.dispatchEvent(new Event('demoUsage'));
       if (!enqueueRes.ok) {
         const err = await enqueueRes.json().catch(() => ({}));
         throw new Error(err.message || `Server error ${enqueueRes.status}`);
@@ -176,7 +177,7 @@ const AiScheduler = () => {
       console.error('[AiScheduler] Request failed:', error);
       setMessages(prev => [...prev, {
         type:    'ai',
-        content: `Something went wrong: ${error.message}\n\nPlease check your connection and try again.`,
+        content: error.message,
         source:  'error',
       }]);
     } finally {

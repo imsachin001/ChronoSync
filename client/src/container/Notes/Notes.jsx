@@ -120,6 +120,8 @@ const Notes = () => {
           credentials: 'include',
         });
       }
+      if (!editingNote) window.dispatchEvent(new Event('demoUsage'));
+      if (response.status === 429) return alert((await response.json()).message);
       if (!response.ok) throw new Error(editingNote ? 'Failed to update Note' : 'Failed to create Note');
       
       // Show success message with special notification for reminders

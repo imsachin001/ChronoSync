@@ -104,7 +104,7 @@ const TaskForm = ({ onTaskAdded, onClose, newTask, setNewTask, handleAddTask }) 
       setNewTag('');
       setErrors({});
     } catch (error) {
-      setErrors({ submit: 'Failed to create task. Please try again.' });
+      setErrors({ submit: error.message || 'Failed to create task. Please try again.' });
       console.error('Error creating task:', error);
     } finally {
       setLoading(false);

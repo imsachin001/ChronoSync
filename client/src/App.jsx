@@ -1,6 +1,6 @@
 import React from "react";
 import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
-import { AuthProvider } from "./context/AuthContext";
+import { AuthProvider, useAuth } from "./context/AuthContext";
 import { ThemeProvider } from "./context/ThemeContext";
 import { SignedIn, SignedOut, RedirectToSignIn } from "@clerk/clerk-react";
 import "./App.css";
@@ -24,6 +24,12 @@ const ProtectedRoute = ({ children }) => {
   );
 };
 
+function Workspace({ children }) {
+  const { user, isLoading } = useAuth();
+  if (isLoading) return null;
+  return <React.Fragment key={user?.id || 'demo'}>{children}</React.Fragment>;
+}
+
 function App() {
   return (
     <ThemeProvider>
@@ -33,7 +39,7 @@ function App() {
           <div className="content">
             <Routes>
               <Route path="/" element={<Home />} />
-              <Route path="/notes" element={<NotesPage />}>
+              <Route path="/notes" element={<Workspace><NotesPage /></Workspace>}>
                 <Route index element={<Notes />} />
                 <Route path="reminders" element={<Reminders/>} />
                 <Route path="archive" element={<Archive />} />
@@ -50,9 +56,7 @@ function App() {
               <Route
                 path="/tasks"
                 element={
-                  <ProtectedRoute>
-                    <Tasks />
-                  </ProtectedRoute>
+                  <Workspace><Tasks /></Workspace>
                 }
               />
               <Route

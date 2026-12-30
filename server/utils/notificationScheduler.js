@@ -17,6 +17,7 @@ export const scheduleOverdueTaskCheck = () => {
       
       // Find tasks that are overdue and not completed, and notification hasn't been sent
       const overdueTasks = await prisma.task.findMany({ where: {
+          user: { not: { startsWith: 'demo_' } },
         completed: false,
         dueDate: { lt: now },
         overdueNotificationSent: false
@@ -63,6 +64,7 @@ export const scheduleReminderCheck = () => {
       // Find notes with reminders that are due and notification hasn't been sent
       const dueReminders = await prisma.note.findMany({
         where: {
+          user: { not: { startsWith: 'demo_' } },
           reminder: { not: null, lte: now, gte: fiveMinutesAgo },
           reminderNotificationSent: false,
           trashed: false
@@ -109,6 +111,7 @@ export const scheduleDailyDigest = () => {
       
       // Find all users with tasks due today
       const tasksDueToday = await prisma.task.findMany({ where: {
+          user: { not: { startsWith: 'demo_' } },
         completed: false,
         dueDate: { gte: today, lte: endOfDay }
       } });
@@ -155,6 +158,7 @@ export const scheduleUpcomingTaskReminder = () => {
       
       // Find tasks due in 30-40 minutes that haven't been notified recently
       const upcomingTasks = await prisma.task.findMany({ where: {
+          user: { not: { startsWith: 'demo_' } },
         completed: false,
         dueDate: { gte: thirtyMinutesLater, lte: fortyMinutesLater },
         OR: [

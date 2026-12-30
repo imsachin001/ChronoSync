@@ -1,3 +1,4 @@
+import { workspaceAuth, demoUsage } from './middleware/demo.js';
 import express from "express";
 import cors from "cors";
 import taskRoutes from "./routes/taskRoutes.js";
@@ -101,17 +102,17 @@ app.get('/api/test-auth', clerkAuth, (req, res) => {
   });
 });
 
-// Use task routes with Clerk auth
-app.use('/api/tasks', clerkAuth, taskRoutes);
+app.get('/api/demo', workspaceAuth, demoUsage);
+app.use('/api/tasks', workspaceAuth, taskRoutes);
 
 // Use chat routes with Clerk auth
 app.use('/api/chats', clerkAuth, chatRoutes);
 
 // Use notes routes with Clerk auth
-app.use('/api/notes', clerkAuth, noteRoutes);
+app.use('/api/notes', workspaceAuth, noteRoutes);
 
 // Use AI routes with Clerk auth
-app.use('/api/ai', clerkAuth, aiRoutes);
+app.use('/api/ai', workspaceAuth, aiRoutes);
 
 // Use notification routes with Clerk auth
 app.use('/api/notifications', clerkAuth, notificationRoutes);

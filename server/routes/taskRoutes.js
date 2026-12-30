@@ -1,8 +1,8 @@
+import { reserveDemo, demoLimit } from '../middleware/demo.js';
 import express from 'express';
 import { prisma } from '../config/prisma.js';
 import { serializeTask } from '../utils/apiSerializers.js';
 import dotenv from 'dotenv';
-import { verifyToken } from '@clerk/backend';
 
 import {
   updateStatsOnTaskCreate,
@@ -24,39 +24,7 @@ dotenv.config();
 
 const router = express.Router();
 
-// ✅ Middleware to verify Clerk token
-const verifyClerkToken = async (req, res, next) => {
-  try {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.split(' ')[1];
-    
-    if (!token) {
-      return res.status(401).json({ message: 'No token provided' });
-    }
-
-    const CLERK_SECRET_KEY = process.env.CLERK_SECRET_KEY;
-    if (!CLERK_SECRET_KEY) {
-      console.error('CLERK_SECRET_KEY is not set');
-      return res.status(500).json({ message: 'Server configuration error' });
-    }
-
-    const payload = await verifyToken(token, {
-      secretKey: CLERK_SECRET_KEY,
-    });
-
-    req.userId = payload.sub;
-    next();
-  } catch (error) {
-    console.error('Clerk token validation failed:', error);
-    res.status(401).json({ message: 'Invalid token' });
-  }
-};
-
-// Use Clerk auth middleware instead of the old verifyToken
-const verifyTokenMiddleware = verifyClerkToken;
-
-// Create a new task
-router.post('/', verifyTokenMiddleware, async (req, res) => {
+router.post('/', async (req, res) => {
   try {
     console.log('Received task creation request:', req.body);
     const { title, description, dueDate, dueTime, priority, tags, estimatedTime, category } = req.body;
@@ -83,6 +51,7 @@ router.post('/', verifyTokenMiddleware, async (req, res) => {
     });
 
     const task = await prisma.$transaction(async transaction => {
+      if (!await reserveDemo(req, transaction, 'demoTasks')) return null;
       const createdTask = await transaction.task.create({
         data: {
           title,
@@ -100,6 +69,7 @@ router.post('/', verifyTokenMiddleware, async (req, res) => {
       await updateProductivityOnTaskCreate(req.userId, createdTask, transaction);
       return createdTask;
     });
+    if (!task) return demoLimit(res);
     console.log('Task created successfully:', task);
     
     res.status(201).json(serializeTask(task));
@@ -118,7 +88,7 @@ router.post('/', verifyTokenMiddleware, async (req, res) => {
 });
 
 // Get task statistics for analytics (must come before /:id routes)
-router.get('/stats', verifyTokenMiddleware, async (req, res) => {
+router.get('/stats', async (req, res) => {
   try {
     console.log('Stats endpoint called for user:', req.userId);
     
@@ -134,7 +104,7 @@ router.get('/stats', verifyTokenMiddleware, async (req, res) => {
 });
 
 // Get productivity score data for the current week
-router.get('/productivity-score', verifyTokenMiddleware, async (req, res) => {
+router.get('/productivity-score', async (req, res) => {
   try {
     console.log('Productivity score endpoint called for user:', req.userId);
     
@@ -150,7 +120,7 @@ router.get('/productivity-score', verifyTokenMiddleware, async (req, res) => {
 });
 
 // Get average completion time
-router.get('/avg-completion-time', verifyTokenMiddleware, async (req, res) => {
+router.get('/avg-completion-time', async (req, res) => {
   try {
     console.log('Average completion time endpoint called for user:', req.userId);
     
@@ -165,7 +135,7 @@ router.get('/avg-completion-time', verifyTokenMiddleware, async (req, res) => {
 });
 
 // Get completion streak data
-router.get('/completion-streak', verifyTokenMiddleware, async (req, res) => {
+router.get('/completion-streak', async (req, res) => {
   try {
     console.log('Completion streak endpoint called for user:', req.userId);
     
@@ -180,7 +150,7 @@ router.get('/completion-streak', verifyTokenMiddleware, async (req, res) => {
 });
 
 // Get week-over-week comparison data
-router.get('/week-over-week', verifyTokenMiddleware, async (req, res) => {
+router.get('/week-over-week', async (req, res) => {
   try {
     console.log('Week-over-week endpoint called for user:', req.userId);
     
@@ -263,7 +233,7 @@ router.get('/week-over-week', verifyTokenMiddleware, async (req, res) => {
 });
 
 // Get category completions for pie chart
-router.get('/category-completions', verifyTokenMiddleware, async (req, res) => {
+router.get('/category-completions', async (req, res) => {
   try {
     const userStats = await prisma.userStats.findUnique({ where: { user: req.userId } });
     if (!userStats || !userStats.categoryCompletions) {
@@ -278,7 +248,7 @@ router.get('/category-completions', verifyTokenMiddleware, async (req, res) => {
 });
 
 // Fix badge progress for existing users (admin endpoint)
-router.post('/fix-badges', verifyTokenMiddleware, async (req, res) => {
+router.post('/fix-badges', async (req, res) => {
   try {
     const badge = await getBadgeData(req.userId);
     res.json({ message: 'Badge progress refreshed', badge });
@@ -289,7 +259,7 @@ router.post('/fix-badges', verifyTokenMiddleware, async (req, res) => {
 });
 
 // Run category stats migration
-router.post('/migrate-category-stats', verifyTokenMiddleware, async (req, res) => {
+router.post('/migrate-category-stats', async (req, res) => {
   try {
     const grouped = await prisma.task.groupBy({
       by: ['category'],
@@ -310,7 +280,7 @@ router.post('/migrate-category-stats', verifyTokenMiddleware, async (req, res) =
 });
 
 // Get productivity insights
-router.get('/productivity-insights', verifyTokenMiddleware, async (req, res) => {
+router.get('/productivity-insights', async (req, res) => {
   try {
     
     // Get current week boundaries
@@ -465,7 +435,7 @@ router.get('/productivity-insights', verifyTokenMiddleware, async (req, res) => 
 });
 
 // Get badge data
-router.get('/badges', verifyTokenMiddleware, async (req, res) => {
+router.get('/badges', async (req, res) => {
   try {
     console.log('Badge data endpoint called for user:', req.userId);
     
@@ -480,7 +450,7 @@ router.get('/badges', verifyTokenMiddleware, async (req, res) => {
 });
 
 // Get all tasks for the authenticated user
-router.get('/', verifyTokenMiddleware, async (req, res) => {
+router.get('/', async (req, res) => {
   try {
     const tasks = await prisma.task.findMany({ where: { user: req.userId }, orderBy: { dueDate: 'asc' } });
     res.json(tasks.map(serializeTask));
@@ -491,7 +461,7 @@ router.get('/', verifyTokenMiddleware, async (req, res) => {
 });
 
 // Toggle task completion
-router.patch('/:id/toggle', verifyTokenMiddleware, async (req, res) => {
+router.patch('/:id/toggle', async (req, res) => {
   try {
     const task = await prisma.task.findFirst({ where: { id: req.params.id, user: req.userId } });
     
@@ -556,7 +526,7 @@ router.patch('/:id/toggle', verifyTokenMiddleware, async (req, res) => {
 });
 
 // Delete a task
-router.delete('/:id', verifyTokenMiddleware, async (req, res) => {
+router.delete('/:id', async (req, res) => {
   try {
     const task = await prisma.task.findFirst({ where: { id: req.params.id, user: req.userId } });
     

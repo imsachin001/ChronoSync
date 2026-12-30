@@ -1,3 +1,4 @@
+import DemoBar from '../../components/DemoBar';
 import React from 'react';
 import { Outlet } from 'react-router-dom';
 import Sidebar from '../../components/Sidebar/Sidebar';
@@ -8,6 +9,7 @@ const NotesPage = () => {
         <div className="notes-page-layout">
             <Sidebar />
             <main className="notes-content">
+                <DemoBar />
                 <Outlet />
             </main>
         </div>

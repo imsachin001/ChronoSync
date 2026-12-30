@@ -9,7 +9,7 @@ import logo from '../../../assets/logo2.jpg';
 const Header = () => {
   const navigate = useNavigate();
   const handleClick = () => {
-    navigate("/signup");
+    navigate("/tasks");
   };
 
   return (
@@ -34,7 +34,7 @@ const Header = () => {
         </h1>
         
         <p className="description">
-          Efficiently manage your tasks and boost productivity.
+          Try 3 notes, 5 tasks and 3 AI prompts without signing in.
         </p>
         
         <button className="cta-button" onClick={handleClick}>

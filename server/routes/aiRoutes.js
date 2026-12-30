@@ -1,3 +1,4 @@
+import { reserveDemo, demoLimit } from '../middleware/demo.js';
 import express from 'express';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { prisma } from '../config/prisma.js';
@@ -707,7 +708,7 @@ router.post('/schedule', async (req, res) => {
   const { prompt, taskIds, conversationHistory } = req.body;
 
   // ── Validation ──────────────────────────────────────────────────────────────
-  if (!prompt || !prompt.trim()) {
+  if (typeof prompt !== 'string' || !prompt.trim()) {
     return res.status(400).json({ message: 'Prompt is required.' });
   }
 
@@ -754,12 +755,21 @@ router.post('/schedule', async (req, res) => {
     // NOTE: we do NOT include bullJobId in the payload. The worker reads job.id
     // directly (always available) to avoid a race condition where it starts
     // processing before this route has had a chance to call updateData().
-    const job = await scheduleQueue.add('generate-schedule', {
-      userId,
-      taskIds: validIds,
-      prompt:  prompt.trim(),
-      conversationHistory: sanitisedHistory,
-    });
+    if (!await reserveDemo(req, prisma, 'demoPrompts')) return demoLimit(res);
+    let job;
+    try {
+      job = await scheduleQueue.add('generate-schedule', {
+        userId,
+        taskIds: validIds,
+        prompt:  prompt.trim(),
+        conversationHistory: sanitisedHistory,
+      });
+    } catch (error) {
+      if (req.isDemo) {
+        await prisma.user.update({ where: { id: userId }, data: { demoPrompts: { decrement: 1 } } });
+      }
+      throw error;
+    }
 
     // Persist the job reference in PostgreSQL so polling can verify ownership.
     // Upsert handles the worker starting before this route finishes enqueueing.

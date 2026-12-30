@@ -27,6 +27,9 @@ enum ScheduleJobStatus {
 }
 
 model User {
+  demoNotes          Int                @default(0)
+  demoTasks          Int                @default(0)
+  demoPrompts        Int                @default(0)
   id                 String             @id @db.VarChar(255)
   email              String?
   firstName          String?

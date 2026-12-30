@@ -37,6 +37,9 @@ export const makeAuthenticatedRequest = async (endpoint, options = {}, getToken)
 
     const response = await fetch(url, finalOptions);
     
+    if (token.startsWith('demo.') && options.method === 'POST') {
+      window.dispatchEvent(new Event('demoUsage'));
+    }
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
       throw new Error(errorData.message || `HTTP error! status: ${response.status}`);

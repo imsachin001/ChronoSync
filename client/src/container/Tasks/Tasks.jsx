@@ -1,3 +1,4 @@
+import DemoBar from '../../components/DemoBar';
 import React, { useState, useEffect } from 'react'
 import "./tasks.css"
 import TaskHeader from './TaskHeader/TaskHeader'
@@ -10,7 +11,7 @@ import { createApi } from '../../utils/api'
 import { useAuth } from '../../context/AuthContext'
 
 const Tasks = () => {
-  const { isAuthenticated, getToken } = useAuth();
+  const { isAuthenticated, isDemo, getToken } = useAuth();
   const [tasks, setTasks] = useState([]);
   const api = createApi(getToken);
   const [searchQuery, setSearchQuery] = useState('');
@@ -36,7 +37,7 @@ const Tasks = () => {
 
   const fetchTasks = async () => {
     try {
-      if (!isAuthenticated) {
+      if (!isAuthenticated && !isDemo) {
         setLoading(false);
         return;
       }
@@ -135,6 +136,7 @@ const Tasks = () => {
 
   return (
     <div className='tasks-container'>
+      <DemoBar />
       <TaskHeader
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
@@ -156,8 +158,8 @@ const Tasks = () => {
         <h2 className="section-title">AI Assistant</h2>
         <AiScheduler />
         
-        <h2 className="section-title" style={{marginTop: '30px'}}>Saved AI Chats</h2>
-        <SavedChats />
+        {isAuthenticated && <><h2 className="section-title" style={{marginTop: '30px'}}>Saved AI Chats</h2>
+        <SavedChats /></>}
       </div>
 
       {showTaskForm && (

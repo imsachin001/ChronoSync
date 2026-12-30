@@ -1,6 +1,17 @@
 import React, { createContext, useContext } from 'react';
 import { useAuth as useClerkAuth, useUser } from '@clerk/clerk-react';
 
+function demoToken() {
+  const key = 'chronosync.demo';
+  let token = localStorage.getItem(key);
+  if (!token) {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    token = 'demo.' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem(key, token);
+  }
+  return token;
+}
+
 const AuthContext = createContext();
 
 export const useAuth = () => {
@@ -30,7 +41,7 @@ export const AuthProvider = ({ children }) => {
         return null;
       }
     }
-    return null;
+    return isLoaded ? demoToken() : null;
   };
 
   const logout = () => {
@@ -39,6 +50,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   const value = {
+    isDemo: isLoaded && !isSignedIn,
     isAuthenticated: isSignedIn,
     isLoading: !isLoaded,
     user: user ? {

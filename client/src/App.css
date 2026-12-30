@@ -215,3 +215,22 @@
     color: var(--text-color, #333);
     background-color: var(--bg-color, #f5f5f5);
   }
+.demo-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem 1rem;
+  padding: .8rem 1rem;
+  margin-bottom: 1rem;
+  background: #eff6ff;
+  color: #1e3a8a;
+  border-radius: .8rem;
+  font: 0.95rem/1.5 system-ui, sans-serif;
+}
+.demo-bar a, .demo-bar button {
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.demo-bar button { font-weight: 600; }

@@ -7,9 +7,9 @@ const Middle = () => {
   const steps = [
     {
       icon: <FiUserPlus />,
-      title: "Create Your Account",
-      desc: "Sign up in seconds and start organizing your tasks immediately. No credit card required.",
-      path: "/signup"
+      title: "Try the demo",
+      desc: "Start with a note. No account required.",
+      path: "/notes"
     },
     {
       icon: <FiList />,
