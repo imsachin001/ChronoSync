@@ -23,7 +23,8 @@ export async function workspaceAuth(req, res, next) {
     req.userId = id;
     req.isDemo = true;
     next();
-  } catch {
+  } catch (error) {
+    console.error('[demo] Could not initialize guest workspace', error.code ?? error.name);
     res.status(503).json({ message: 'Demo unavailable. Please try again later.' });
   }
 }

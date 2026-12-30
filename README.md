@@ -710,7 +710,7 @@ Set `POSTGRES_APP_URL` to the application PostgreSQL connection string. Producti
 
 #### 2. Deploy to Render
 
-Confirm the PostgreSQL target before applying migrations. Run `npx prisma migrate deploy` from the server image with the application database configured, for example as a pre-deploy command. This creates the schema and applies pending migrations. Moving existing MongoDB data requires a separate transfer. The local development and data transfer scripts retain their local database guard.
+Confirm the PostgreSQL target before deploying. Leave Render's Docker Command override empty. The image runs `prisma migrate deploy` at startup and starts the API only after pending migrations succeed. The database role needs permission to apply schema changes. Moving existing MongoDB data requires a separate transfer. The local development and data transfer scripts retain their local database guard.
 
 Deploy the latest commit and check `/api/status` for a connected PostgreSQL database.
 
