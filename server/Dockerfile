@@ -1,11 +1,14 @@
-FROM node:18
+FROM node:22
 
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm install
+RUN npm ci --include=dev
 
 COPY . .
+RUN npm run prisma:generate
+
+ENV NODE_ENV=production
 
 EXPOSE 5000
 

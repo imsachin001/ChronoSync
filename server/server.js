@@ -12,7 +12,7 @@ import { initializeSchedulers } from "./utils/notificationScheduler.js";
 import { testEmailConfiguration } from "./utils/notificationService.js";
 import { startWorker } from "./workers/scheduleWorker.js";
 import { prisma } from "./config/prisma.js";
-import { getLocalAppDatabaseUrl } from "./utils/postgresAppConfig.js";
+import { configureRuntimeDatabase } from "./utils/postgresAppConfig.js";
 
 // Load environment variables
 dotenv.config();
@@ -62,7 +62,7 @@ app.options('*', cors({
 
 async function startServer() {
   try {
-    getLocalAppDatabaseUrl();
+    configureRuntimeDatabase();
     await prisma.$connect();
     databaseConnected = true;
     console.log("PostgreSQL connected successfully!");

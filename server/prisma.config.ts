@@ -10,6 +10,6 @@ loadDotenv({ path: path.join(serverDirectory, '.env.postgres') });
 export default defineConfig({
   schema: path.join(serverDirectory, 'prisma', 'schema.prisma'),
   datasource: {
-    url: process.env.POSTGRES_APP_URL
+    url: process.env.POSTGRES_APP_URL || process.env.DATABASE_URL
   }
 });

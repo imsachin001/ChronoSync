@@ -25,7 +25,7 @@ import { Worker }  from 'bullmq';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
 import { prisma } from '../config/prisma.js';
-import { getLocalAppDatabaseUrl } from '../utils/postgresAppConfig.js';
+import { configureRuntimeDatabase } from '../utils/postgresAppConfig.js';
 import { redisConnection }  from '../config/redis.js';
 import { SCHEDULE_QUEUE_NAME } from '../queues/scheduleQueue.js';
 import {
@@ -647,7 +647,7 @@ export function startWorker() {
 // ── Standalone entry-point (node workers/scheduleWorker.js) ──────────────────
 // Only runs when this file is executed directly, not when imported by server.js.
 async function start() {
-  getLocalAppDatabaseUrl();
+  configureRuntimeDatabase();
   await prisma.$connect();
   console.log('[worker] PostgreSQL connected');
 

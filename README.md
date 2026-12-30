@@ -702,50 +702,17 @@ The database benchmark uses a deterministic shared dataset and isolated local da
 
 ### Deployment Steps
 
-> **Deployment is not migrated by this local change.** The active server currently enforces the local `chronosync_app` target (`127.0.0.1:5433`). Do not deploy this configuration to Render or point it at production MongoDB; the production database has not been changed. A separate deployment-target migration and environment guard update is required before remote deployment.
+#### 1. Prepare the Render web service
 
-#### 1. Prepare Server for Render
+Use Docker with `server` as the root directory and `./Dockerfile` as the Dockerfile path. The image runs Node 22, generates Prisma Client during the build and sets `NODE_ENV=production`. The API listens on `PORT` and starts the schedule worker.
 
-Create `render.yaml` in root:
-```yaml
-services:
-  - type: web
-    name: chronosync-api
-    runtime: node
-    buildCommand: "cd server && npm install"
-    startCommand: "cd server && npm start"
-    envVars:
-      - key: MONGO_URI
-        sync: false
-      - key: CLERK_SECRET_KEY
-        sync: false
-      - key: REDIS_URL
-        sync: false
-      - key: GEMINI_API_KEY
-        sync: false
-
-  - type: worker
-    name: chronosync-worker
-    runtime: node
-    buildCommand: "cd server && npm install"
-    startCommand: "cd server && npm run worker"
-    envVars:
-      - key: MONGO_URI
-        sync: false
-      - key: REDIS_URL
-        sync: false
-      - key: GEMINI_API_KEY
-        sync: false
-```
+Set `POSTGRES_APP_URL` to the application PostgreSQL connection string. Production also accepts `DATABASE_URL` when `POSTGRES_APP_URL` is unset. Set `REDIS_URL` for BullMQ, `CLERK_SECRET_KEY` for authentication and `GEMINI_API_KEY` for AI. Configure email credentials if sending reminders.
 
 #### 2. Deploy to Render
 
-1. Push code to GitHub
-2. Login to [Render](https://render.com)
-3. Click "New" → "Web Service"
-4. Connect GitHub repository
-5. Set environment variables in Render dashboard
-6. Deploy
+Confirm the PostgreSQL target before applying migrations. Run `npx prisma migrate deploy` from the server image with the application database configured, for example as a pre-deploy command. This creates the schema and applies pending migrations. Moving existing MongoDB data requires a separate transfer. The local development and data transfer scripts retain their local database guard.
+
+Deploy the latest commit and check `/api/status` for a connected PostgreSQL database.
 
 #### 3. Deploy Frontend to Vercel
 
